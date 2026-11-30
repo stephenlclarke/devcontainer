@@ -658,7 +658,7 @@ extension DockerRouter {
             labels: RuntimeLabels.importDockerComposeServiceLabels(request.labels ?? [:]),
             workingDirectory: request.workingDir,
             user: request.user,
-            hostname: request.hostname,
+            hostname: request.hostname.flatMap { $0.isEmpty ? nil : $0 },
             mounts: containerMounts(request),
             ports: portBindings(
                 request.hostConfig?.portBindings ?? [:],
