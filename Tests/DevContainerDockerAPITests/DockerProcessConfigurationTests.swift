@@ -7,6 +7,16 @@ import Foundation
 import Testing
 
 struct DockerProcessConfigurationTests {
+    @Test(arguments: ["", "buildkit"])
+    func `empty Docker hostname uses the runtime default`(_ hostname: String) throws {
+        let request = try JSONDecoder().decode(
+            DockerCreateContainerRequest.self,
+            from: JSONSerialization.data(withJSONObject: ["Image": "fixture", "Hostname": hostname])
+        )
+        let spec = try DockerRouter(runtime: InMemoryRuntime()).containerSpec(from: request, requestedName: "test")
+        #expect(spec.hostname == (hostname.isEmpty ? nil : hostname))
+    }
+
     @Test(arguments: [
         "{}",
         #"{"Entrypoint":null}"#,
