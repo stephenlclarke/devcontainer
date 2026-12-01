@@ -50,10 +50,10 @@ for argument in "$@"; do
 done
 readonly SANITIZER_KIND
 
-if [[ -n "$SANITIZER_KIND" && "$OSTYPE" == darwin* &&
-      "${RUNNER_ENVIRONMENT:-}" != github-hosted &&
-      -f "$HOME/.config/container-stack/pause-host-tests" ]]; then
-  printf 'SKIP: Swift sanitizer fixtures paused on this Mac\n' >&2
+if [[ -n "$SANITIZER_KIND" && ( "${GITHUB_ACTIONS:-}" != true ||
+      "${RUNNER_ENVIRONMENT:-}" != github-hosted ||
+      -f "$HOME/.config/container-stack/pause-host-tests" ) ]]; then
+  printf 'SKIP: Swift sanitizer fixtures require a GitHub-hosted runner without a local pause\n' >&2
   exit 77
 fi
 

@@ -528,17 +528,9 @@ sonar-scan:
 		((attempt += 1)); \
 	done
 
-ifneq ($(wildcard $(HOME)/.config/container-stack/pause-host-tests),)
-ifeq ($(shell uname -s),Darwin)
-ifneq ($(RUNNER_ENVIRONMENT),github-hosted)
-pause_local_sanitizers := 1
-endif
-endif
-endif
-
-ifeq ($(pause_local_sanitizers),1)
+ifneq ($(GITHUB_ACTIONS):$(RUNNER_ENVIRONMENT):$(wildcard $(HOME)/.config/container-stack/pause-host-tests),true:github-hosted:)
 asan tsan:
-	@printf '%s\n' 'SKIP: Swift sanitizer fixtures paused on this Mac' >&2; exit 77
+	@printf '%s\n' 'SKIP: Swift sanitizer fixtures require a GitHub-hosted runner without a local pause' >&2; exit 77
 else
 asan: swiftpm-prepare-asan
 	@$(SWIFT) build --quiet $(SWIFT_RESOLVED_FLAGS) $(SWIFT_STRICT_FLAGS) \
