@@ -232,6 +232,41 @@ def accepted_qualification(directory: Path, source: str, test_events: tuple[Path
             "targetedSourceTests": tests}
 
 
+def stage_compiled_archive(root: Path, output: Path, expected_source: str, revision: str,
+                           generated_build: Path, files: dict[str, bytes]) -> tuple[Path, dict]:
+    """Pack existing release outputs; do not build, qualify or publish them."""
+    if set(files) != set(FILES) or file_digest(generated_build) != PRODUCER_BUILD_SHA256:
+        raise ValueError("compiled output inventory or generated build differs from the consumer contract")
+    if platform.system() != "Darwin" or platform.machine() != "arm64":
+        raise ValueError("ArgumentParser release packaging requires the producing Apple silicon host")
+    if json.loads(files["pkg_info.json"]).get("version") not in (None, "1.8.2"):
+        raise ValueError("unexpected package metadata version")
+    swiftc = Path(command("/usr/bin/xcrun", "-f", "swiftc"))
+    sdk = Path(command("/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-path"))
+    manifest = {
+        "schema": 1, "package": PACKAGE, "upstream": "apple/swift-argument-parser",
+        "sourceCommit": revision, "producerRepository": REPOSITORY,
+        "producerCommit": expected_source, "modules": LOWER,
+        "platform": "darwin-arm64", "configuration": "opt",
+        "toolchain": {"swiftcSHA256": file_digest(swiftc),
+                      "swiftVersion": command(str(swiftc), "--version"),
+                      "sdkSettingsSHA256": file_digest(sdk / "SDKSettings.json"),
+                      "sdkVersion": command("/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-version"),
+                      "xcodeVersion": command("/usr/bin/xcodebuild", "-version"),
+                      "hostMachine": platform.machine(),
+                      "bazelVersion": (root / ".bazelversion").read_text().strip(),
+                      "rulesSwiftVersion": "3.6.1",
+                      "rulesSwiftPackageManagerVersion": "1.23.0",
+                      "generatedBuildSHA256": file_digest(generated_build),
+                      "bazelrcSHA256": file_digest(root / ".bazelrc")},
+        "files": {name: digest(data) for name, data in files.items()},
+    }
+    archive = output / "swift-argument-parser-darwin-arm64-opt.tar.gz"
+    with archive.open("xb") as stream:
+        stream.write(archive_bytes(files, manifest))
+    return archive, inspect(archive)
+
+
 def produce(root: Path, output: Path, expected_source: str,
             qualification: Path, test_events: tuple[Path, ...]) -> dict:
     if not output.is_absolute() or output.exists() or output.is_symlink():
@@ -265,32 +300,8 @@ def produce(root: Path, output: Path, expected_source: str,
     source = repositories[0]
     for name in ("LICENSE.txt", "pkg_info.json"):
         files[name] = (source / name).read_bytes()
-    if json.loads(files["pkg_info.json"]).get("version") not in (None, "1.8.2"):
-        raise ValueError("unexpected package metadata version")
-    generated_build = source / "BUILD.bazel"
-    swiftc = Path(command("/usr/bin/xcrun", "-f", "swiftc"))
-    sdk = Path(command("/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-path"))
-    manifest = {
-        "schema": 1, "package": PACKAGE, "upstream": "apple/swift-argument-parser",
-        "sourceCommit": revision, "producerRepository": REPOSITORY,
-        "producerCommit": expected_source, "modules": LOWER,
-        "platform": "darwin-arm64", "configuration": "opt",
-        "toolchain": {"swiftcSHA256": file_digest(swiftc),
-                      "swiftVersion": command(str(swiftc), "--version"),
-                      "sdkSettingsSHA256": file_digest(sdk / "SDKSettings.json"),
-                      "sdkVersion": command("/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-version"),
-                      "xcodeVersion": command("/usr/bin/xcodebuild", "-version"),
-                      "hostMachine": platform.machine(),
-                      "bazelVersion": (root / ".bazelversion").read_text().strip(),
-                      "rulesSwiftVersion": "3.6.1",
-                      "rulesSwiftPackageManagerVersion": "1.23.0",
-                      "generatedBuildSHA256": file_digest(generated_build),
-                      "bazelrcSHA256": file_digest(root / ".bazelrc")},
-        "files": {name: digest(data) for name, data in files.items()},
-    }
-    archive = output / "swift-argument-parser-darwin-arm64-opt.tar.gz"
-    archive.write_bytes(archive_bytes(files, manifest))
-    verified = inspect(archive)
+    archive, verified = stage_compiled_archive(root, output, expected_source, revision,
+                                              source / "BUILD.bazel", files)
     clean_source(root, expected_source)
     release_evidence = {"schema": 1, "archiveSHA256": verified["archiveSHA256"],
                         "producerCommit": expected_source, "qualification": accepted,

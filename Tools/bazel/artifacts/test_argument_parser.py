@@ -25,7 +25,7 @@ import unittest
 from unittest.mock import patch
 
 from artifacts.argument_parser import (FILES, LOWER, PRODUCER_BUILD_SHA256, accepted_qualification, archive_bytes,
-                             cached_release, digest, inspect, publish, release_tag, selected_output, write_lock)
+                             cached_release, digest, inspect, publish, release_tag, selected_output, stage_compiled_archive, write_lock)
 
 
 class ArgumentParserLayerTests(unittest.TestCase):
@@ -59,6 +59,37 @@ class ArgumentParserLayerTests(unittest.TestCase):
         self.archive.write_bytes(archive_bytes(self.files, self.manifest))
         with self.assertRaisesRegex(ValueError, "checksum"):
             inspect(self.archive, "0" * 64)
+
+    def test_stage_compiled_archive_binds_existing_outputs_without_rebuilding(self) -> None:
+        build = self.root / "BUILD.bazel"
+        build.write_bytes(b"reviewed build")
+        swiftc = self.root / "swiftc"
+        swiftc.write_bytes(b"compiler")
+        (self.root / "SDKSettings.json").write_bytes(b"sdk")
+        (self.root / ".bazelversion").write_text("8.8.0")
+        (self.root / ".bazelrc").write_bytes(b"release flags")
+        files = {**self.files, "pkg_info.json": b'{"version":"1.8.2"}'}
+        output = self.root / "candidate"
+        output.mkdir()
+        responses = {("/usr/bin/xcrun", "-f", "swiftc"): str(swiftc),
+                     ("/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-path"): str(self.root),
+                     (str(swiftc), "--version"): "swift",
+                     ("/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-version"): "27.0",
+                     ("/usr/bin/xcodebuild", "-version"): "xcode"}
+        with (patch("artifacts.argument_parser.command", side_effect=lambda *args: responses[args]),
+              patch("artifacts.argument_parser.platform.system", return_value="Darwin"),
+              patch("artifacts.argument_parser.platform.machine", return_value="arm64"),
+              patch("artifacts.argument_parser.PRODUCER_BUILD_SHA256", digest(build.read_bytes()))):
+            args = (self.root, output, "b" * 40, "a" * 40, build, files)
+            archive, record = stage_compiled_archive(*args)
+            self.assertEqual(inspect(archive, record["archiveSHA256"]), record)
+            self.assertEqual(record["manifest"]["files"], {k: digest(v) for k, v in files.items()})
+            self.assertEqual(record["manifest"]["toolchain"]["sdkSettingsSHA256"], digest(b"sdk"))
+            with self.assertRaises(FileExistsError):
+                stage_compiled_archive(*args)
+            build.write_bytes(b"other build")
+            with self.assertRaisesRegex(ValueError, "consumer contract"):
+                stage_compiled_archive(*args)
 
     def test_lock_binds_source_and_does_not_overwrite(self) -> None:
         source = self.root / "source"
