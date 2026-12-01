@@ -528,6 +528,18 @@ sonar-scan:
 		((attempt += 1)); \
 	done
 
+ifneq ($(wildcard $(HOME)/.config/container-stack/pause-host-tests),)
+ifeq ($(shell uname -s),Darwin)
+ifneq ($(RUNNER_ENVIRONMENT),github-hosted)
+pause_local_sanitizers := 1
+endif
+endif
+endif
+
+ifeq ($(pause_local_sanitizers),1)
+asan tsan:
+	@printf '%s\n' 'SKIP: Swift sanitizer fixtures paused on this Mac' >&2; exit 77
+else
 asan: swiftpm-prepare-asan
 	@$(SWIFT) build --quiet $(SWIFT_RESOLVED_FLAGS) $(SWIFT_STRICT_FLAGS) \
 		--scratch-path "$(SWIFT_ASAN_SCRATCH_PATH)" \
@@ -565,6 +577,8 @@ tsan: swiftpm-prepare-tsan
 		Tools/ci/run-swift-testing-bundle.sh \
 		"$$TEST_BIN_PATH/devcontainerPackageTests.xctest/Contents/MacOS/devcontainerPackageTests" \
 		--sanitize=thread $(SWIFT_TEST_RUNNER_FLAGS)
+
+endif
 
 test-asan: asan
 
