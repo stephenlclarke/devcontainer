@@ -109,9 +109,12 @@ def selected_output(lines: str, suffix: str, execution_root: Path, output_base: 
     # SwiftPM's configured wrapper applies a minimum-OS transition. Its ST
     # output is consumed by the package graph; the untransitioned archive can
     # contain different bytes and must not be conflated with it.
-    transitioned = [path for path in existing if "-ST-" in str(path)]
+    transitioned = [path for path in existing if any(
+        part.startswith("darwin_arm64-opt-ST-") for part in path.relative_to(output_base.resolve()).parts
+    )]
     if not transitioned or len({file_digest(path) for path in transitioned}) != 1:
-        raise ValueError(f"expected one materialized transitioned {suffix} output, got {existing}")
+        raise ValueError(f"expected one materialized transitioned {suffix} output under "
+                         f"{execution_root}; configured: {matches}, materialized: {existing}")
     return transitioned[0]
 
 
@@ -119,8 +122,10 @@ def output_files(root: Path, execution_root: Path, output_base: Path) -> dict[st
     runner = str(root / "Tools/bazel/run.sh")
     payload = {}
     for module in MODULES:
-        label = f"@swiftpkg_swift_argument_parser//:{module}.rspm.__impl"
-        listed = command(runner, "cquery", "--config=release", label,
+        wrapper = f"@swiftpkg_swift_argument_parser//:{module}.rspm"
+        # A top-level query for __impl misses the minimum-OS transition applied by its wrapper.
+        expression = f"deps({wrapper}) intersect {wrapper}.__impl"
+        listed = command(runner, "cquery", "--config=release", f"--universe_scope={wrapper}", expression,
                          "--output=files", cwd=root, timeout=300)
         for suffix in (f"{module}.swiftmodule", f"{module}.swiftdoc",
                        f"lib{module}.rspm.__impl.a"):

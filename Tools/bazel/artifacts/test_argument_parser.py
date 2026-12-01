@@ -134,6 +134,11 @@ class ArgumentParserLayerTests(unittest.TestCase):
         missing_path = str(plain.relative_to(execution))
         with self.assertRaisesRegex(ValueError, "expected one"):
             selected_output(missing_path, "Module.swiftmodule", execution, self.root)
+        debug = execution / "bazel-out/darwin_arm64-dbg-ST-abc/bin/Module.swiftmodule"
+        debug.parent.mkdir(parents=True)
+        debug.write_bytes(b"module")
+        with self.assertRaisesRegex(ValueError, "expected one"):
+            selected_output(str(debug.relative_to(execution)), "Module.swiftmodule", execution, self.root)
 
     def test_verified_release_cache_reuses_offline_and_rejects_mutation(self) -> None:
         evidence = b'{"archiveSHA256":"' + digest(self.archive.read_bytes()).encode() + b'"}\n'
