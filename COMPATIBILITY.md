@@ -1,5 +1,11 @@
 # Compatibility contract
 
+The two Compose-hosted ARM64 archives from release `0.15.1` can be used to
+replay historical runs. Both GitHub asset identities and checksums must match
+the original release. Reusing those filenames does not qualify a new stable
+Compose or Container runtime. A new pair needs separate evidence for both
+products before Devcontainer can pin it.
+
 The stock runtime remains the unmodified Apple Container 1.4.1 release. Devcontainer compiles its stock-facing Container SDK from the minimal Stephen-owned derivative `aad0c75555d8ccce45aea01d7e1558eb7dee408e`, based on Apple `9a8917ca2da5cd6ba059b9ba5ca5a74892e9bb7d`. Its only production change uses a direct `ContinuousClock` deadline for the XPC timeout child to avoid the allocator crash observed in the signed package; nested dependency manifests remain unchanged. This SDK source is identified separately from the stock runtime. The current profile-specific TLS manifest update requires fresh Foundation, Containerization, Engine API and Container SDK artifacts in both profiles because the build recipe binds the complete package manifest. ArgumentParser remains an unchanged released input. Each replacement layer requires focused qualification, publication and downloaded admission before the next layer consumes it. Full signed-package runtime qualification remains pending.
 
 Native live readers encountering a running but not-yet-confirmed Engine-owned start join its captured start operation only for the same bound channel incarnation. The pending state excludes closed controls, native exit and completed process state; refreshed creation, Docker identity and terminal mode must match before readers retry. Only public live attachment and exit-wait readers opt in; internal start and history-only paths do not join. After the wait, cancellation, captured channel/operation registration and refreshed native running ownership are revalidated. Unmanaged running processes remain rejected. This corrects the observed replacement-control test race. Optimized regressions for all three reader APIs passed after failing against the old code; fresh signed runtime qualification remains pending.

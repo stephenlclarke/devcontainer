@@ -14,6 +14,23 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  release-inputs:
+    name: Compose release input selection
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify historical and signed pair selection
+        working-directory: Tools/bazel
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          python3 -m unittest -v \
+            test_prepare_releases.PrepareReleasesTests.test_only_original_legacy_pair_can_omit_separate_provenance \
+            test_prepare_releases.PrepareReleasesTests.test_signed_compose_and_published_q_runtime_layouts_are_distinct
+
   test:
     name: Test and coverage
     runs-on: macos-26
@@ -108,11 +125,12 @@ jobs:
   validate:
     name: Validate
     if: always()
-    needs: [test, stock-test]
+    needs: [test, stock-test, release-inputs]
     runs-on: ubuntu-latest
     steps:
       - name: Require successful validation
         env:
           STOCK_RESULT: ${{ needs.stock-test.result }}
           TEST_RESULT: ${{ needs.test.result }}
-        run: test "$TEST_RESULT" = success && test "$STOCK_RESULT" = success
+          INPUT_RESULT: ${{ needs.release-inputs.result }}
+        run: test "$TEST_RESULT" = success && test "$STOCK_RESULT" = success && test "$INPUT_RESULT" = success
