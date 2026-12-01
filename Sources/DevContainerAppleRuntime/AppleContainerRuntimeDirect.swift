@@ -83,7 +83,7 @@ struct LiveAppleContainerFileClient: AppleContainerFileClient {
 
 struct LiveAppleContainerInventoryClient: AppleContainerInventoryClient {
     let client: ContainerClient
-    private let identityClient = XPCClient(service: "com.apple.container.apiserver")
+    private let identityClient: XPCClient
     private let identityResponseSender: (@Sendable (XPCMessage) async throws -> XPCMessage)?
 
     init(
@@ -91,6 +91,12 @@ struct LiveAppleContainerInventoryClient: AppleContainerInventoryClient {
         identityResponseSender: (@Sendable (XPCMessage) async throws -> XPCMessage)? = nil
     ) {
         self.client = client
+        #if DEVCONTAINER_ENHANCED_RUNTIME
+            let service = ContainerServiceNamespace.current.apiServerIdentifier
+        #else
+            let service = "com.apple.container.apiserver"
+        #endif
+        identityClient = XPCClient(service: service)
         self.identityResponseSender = identityResponseSender
     }
 
@@ -230,10 +236,7 @@ extension AppleContainerRuntime {
                 imageID: imageID
             )
             observedRuntimeIDs.insert(snapshot.runtimeID.rawValue)
-            guard all || snapshot.state == .running else {
-                continue
-            }
-            guard labels.allSatisfy({ key, expected in
+            guard all || snapshot.state == .running, labels.allSatisfy({ key, expected in
                 guard let actual = snapshot.spec.labels[key] else {
                     return false
                 }

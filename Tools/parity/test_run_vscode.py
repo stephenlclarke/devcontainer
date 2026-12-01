@@ -815,7 +815,9 @@ class VSCodeParityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             environment = vscode_environment(
                 {
+                    "CONTAINER_APP_ROOT": "/private/tmp/runtime",
                     "CONTAINER_COMPOSE_CONTAINER": "/stable/bin/container",
+                    "CONTAINER_SERVICE_NAMESPACE": "io.example.isolated",
                     "DEVCONTAINER_COMPOSE_PROVIDER": "docker",
                     "DEVCONTAINER_CONTAINER_BIN": "/pinned/container",
                     "DEVCONTAINER_DOCKER_BIN": "/pinned/docker",
@@ -838,6 +840,10 @@ class VSCodeParityTests(unittest.TestCase):
             self.assertEqual(
                 environment["CONTAINER_COMPOSE_CONTAINER"],
                 "/stable/bin/container",
+            )
+            self.assertEqual(environment["CONTAINER_APP_ROOT"], "/private/tmp/runtime")
+            self.assertEqual(
+                environment["CONTAINER_SERVICE_NAMESPACE"], "io.example.isolated"
             )
             self.assertEqual(
                 environment["DEVCONTAINER_CONFIG"],
