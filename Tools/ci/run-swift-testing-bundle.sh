@@ -50,6 +50,13 @@ for argument in "$@"; do
 done
 readonly SANITIZER_KIND
 
+if [[ -n "$SANITIZER_KIND" && ( "${GITHUB_ACTIONS:-}" != true ||
+      "${RUNNER_ENVIRONMENT:-}" != github-hosted ||
+      -f "$HOME/.config/container-stack/pause-host-tests" ) ]]; then
+  printf 'SKIP: Swift sanitizer fixtures require a GitHub-hosted runner without a local pause\n' >&2
+  exit 77
+fi
+
 if [[ "$BUNDLE_EXECUTABLE" != /* ]]; then
   printf 'Swift test bundle executable must be absolute: %s\n' \
     "$BUNDLE_EXECUTABLE" >&2
