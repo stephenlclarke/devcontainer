@@ -175,6 +175,12 @@ advanced mount options.
 
 ## Development
 
+The [hosted dependency check](.github/workflows/released-dependencies.yml)
+downloads the compiled archives pinned for both runtime profiles. It uses the
+same importer as the build to check the compiler, SDK, release evidence, and
+archive hashes. A mismatch fails the check; it does not rebuild from source.
+This check does not run a VM or qualify the final executable.
+
 The eight stock/enhanced compiled dependency layers were refreshed through their maintained producers and focused tests. Their published archives and evidence were downloaded and verified in Foundation, Containerization/Engine API, then Container SDK order. Both profiles passed executable consumption checks without recompiling imported dependencies, followed by unsigned development packaging and smoke checks. The [TLS layer handoff](docs/PR-tls-layer-consumption.md) records the release links and validation. Full runtime qualification and notarization remain separate gates.
 
 The next Engine API transport correction requires new Engine API and Container SDK archives in both profiles. Its finite source-transition check retains only the unchanged Foundation and Containerization archives, with exact canonical locks, lower inputs, recipes and toolchains; ArgumentParser keeps its independent admission. New assets require focused qualification and downloaded admission before becoming product inputs. See [the layer refresh handoff](docs/PR-engine-api-layer-refresh.md).

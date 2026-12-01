@@ -1,0 +1,65 @@
+name: Verify released dependencies
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/released-dependencies.yml"
+      - ".bazel*"
+      - "BUILD.bazel"
+      - "MODULE.bazel*"
+      - "Package*.resolved"
+      - "Package.swift"
+      - "Tools/bazel/**"
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: released-dependencies-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  admit:
+    if: github.repository == 'stephenlclarke/devcontainer'
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
+      PYTHONDONTWRITEBYTECODE: "1"
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify shared ArgumentParser archive
+        id: argument
+        run: |
+          set -euo pipefail
+          git rev-parse HEAD
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+          python3 Tools/bazel/artifacts/import_argument_parser.py prepare
+
+      - name: Verify stock dependency archives
+        run: |
+          python3 Tools/bazel/artifacts/import_layers.py prepare --profile stock \
+            --group foundation --group containerization --group engine-api --group container-sdk
+
+      - name: Verify fork-enhanced dependency archives
+        if: ${{ !cancelled() && steps.argument.outcome == 'success' }}
+        run: |
+          python3 Tools/bazel/artifacts/import_layers.py prepare --profile enhanced \
+            --group foundation --group containerization --group engine-api --group container-sdk
+
+      - name: Record admitted release identities
+        run: |
+          set -euo pipefail
+          for lock in Tools/bazel/artifacts/*.lock.json; do
+            jq -er '[.repository, .tag, .asset, .archiveSHA256] | @tsv' "$lock"
+          done
