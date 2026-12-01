@@ -528,6 +528,10 @@ sonar-scan:
 		((attempt += 1)); \
 	done
 
+ifneq ($(GITHUB_ACTIONS):$(RUNNER_ENVIRONMENT):$(wildcard $(HOME)/.config/container-stack/pause-host-tests),true:github-hosted:)
+asan tsan:
+	@printf '%s\n' 'SKIP: Swift sanitizer fixtures require a GitHub-hosted runner without a local pause' >&2; exit 77
+else
 asan: swiftpm-prepare-asan
 	@$(SWIFT) build --quiet $(SWIFT_RESOLVED_FLAGS) $(SWIFT_STRICT_FLAGS) \
 		--scratch-path "$(SWIFT_ASAN_SCRATCH_PATH)" \
@@ -565,6 +569,8 @@ tsan: swiftpm-prepare-tsan
 		Tools/ci/run-swift-testing-bundle.sh \
 		"$$TEST_BIN_PATH/devcontainerPackageTests.xctest/Contents/MacOS/devcontainerPackageTests" \
 		--sanitize=thread $(SWIFT_TEST_RUNNER_FLAGS)
+
+endif
 
 test-asan: asan
 
