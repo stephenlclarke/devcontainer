@@ -73,6 +73,12 @@ class SwiftTestingBundleRunnerTests(unittest.TestCase):
         self.assertIn("/Developer/Library/PrivateFrameworks", contents)
         self.assertIn("/Developer/usr/lib", contents)
 
+    @unittest.skipUnless(
+        os.environ.get("GITHUB_ACTIONS") == "true"
+        and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+        and not (Path.home() / ".config/container-stack/pause-host-tests").is_file(),
+        "Sanitizer runtime fixture requires a GitHub-hosted runner without a local pause",
+    )
     def test_resolves_requested_sanitizer_runtime(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
@@ -122,6 +128,19 @@ class SwiftTestingBundleRunnerTests(unittest.TestCase):
 
         self.assertEqual(result.returncode, 64)
         self.assertIn("Only one Swift sanitizer", result.stderr)
+
+    def test_sanitizers_require_hosted_actions_before_bundle_lookup(self) -> None:
+        with tempfile.TemporaryDirectory() as home:
+            for actions, runner in (("", ""), ("true", "self-hosted"), ("", "github-hosted")):
+                with self.subTest(actions=actions, runner=runner):
+                    environment = dict(os.environ, HOME=home, GITHUB_ACTIONS=actions, RUNNER_ENVIRONMENT=runner)
+                    result = subprocess.run(
+                        [str(RUNNER), "not-a-bundle", "--sanitize=thread"],
+                        env=environment,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(result.returncode, 77, result.stderr)
 
     def test_rejects_relative_bundle_path(self) -> None:
         result = subprocess.run(
