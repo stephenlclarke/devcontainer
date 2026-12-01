@@ -172,7 +172,8 @@ source annotations. Percentages are compared before display rounding.
 
 ## Memory and concurrency checks
 
-The sanitizer interface intentionally matches `container-compose`:
+The following targets run on GitHub-hosted Actions only. On local and
+self-hosted machines they stop before building any instrumented code:
 
 ```console
 make test-asan
