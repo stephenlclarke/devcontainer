@@ -46,6 +46,24 @@ jobs:
           xcrun --sdk macosx --show-sdk-version
           python3 Tools/bazel/artifacts/import_argument_parser.py prepare
 
+      - name: Explain rejected toolchain
+        if: ${{ failure() && steps.argument.outcome == 'failure' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          swiftc="$(/usr/bin/xcrun -f swiftc)"
+          sdk="$(/usr/bin/xcrun --sdk macosx --show-sdk-path)"
+          file -L "$swiftc"
+          jq -n --slurpfile lock Tools/bazel/artifacts/argument-parser.lock.json \
+            --arg swiftcSHA256 "$(shasum -a 256 "$swiftc" | awk '{print $1}')" \
+            --arg sdkSettingsSHA256 "$(shasum -a 256 "$sdk/SDKSettings.json" | awk '{print $1}')" \
+            --arg sdkVersion "$(/usr/bin/xcrun --sdk macosx --show-sdk-version)" \
+            --arg xcodeVersion "$(/usr/bin/xcodebuild -version)" \
+            --arg bazelVersion "$(cat .bazelversion)" \
+            '$ARGS.named | del(.lock) | to_entries[] |
+             {field: .key, expected: $lock[0].manifest.toolchain[.key], actual: .value} |
+             . + {matches: (.expected == .actual)}'
+
       - name: Verify stock dependency archives
         run: |
           python3 Tools/bazel/artifacts/import_layers.py prepare --profile stock \
