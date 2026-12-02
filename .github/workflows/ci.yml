@@ -30,6 +30,9 @@ jobs:
           python3 -m unittest -v \
             test_prepare_releases.PrepareReleasesTests.test_only_original_legacy_pair_can_omit_separate_provenance \
             test_prepare_releases.PrepareReleasesTests.test_signed_compose_and_published_q_runtime_layouts_are_distinct
+      - name: Verify all three results are required
+        working-directory: Tools/ci
+        run: python3 -m unittest -v test_workflow_artifacts.WorkflowArtifactTests.test_ci_requires_all_release_input_and_profile_checks
 
   test:
     name: Test and coverage

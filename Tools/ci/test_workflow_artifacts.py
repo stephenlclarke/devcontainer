@@ -596,7 +596,6 @@ jobs:
         self.assertIn("$(SWIFT_STRICT_FLAGS)", swift_test)
         self.assertIn("Tools/ci/run-swift-test.sh", swift_test)
         self.assertIn("Tools/ci/run-swift-testing-bundle.sh", swift_test)
-        self.assertIn("needs: [test, stock-test]", ci)
 
         resolved = json.loads(
             (ROOT / "Package.stock.resolved").read_text(encoding="utf-8")
@@ -620,6 +619,28 @@ jobs:
             pins["swift-nio-ssl"]["location"],
             "https://github.com/apple/swift-nio-ssl.git",
         )
+
+    def test_ci_requires_all_release_input_and_profile_checks(self) -> None:
+        ci = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+        job = workflow_job_block(ci, "validate")
+        step = workflow_step_block(job, "Require successful validation")
+        results = {"TEST_RESULT": "test", "STOCK_RESULT": "stock-test",
+                   "INPUT_RESULT": "release-inputs"}
+        self.assertIn("if: always()", job)
+        needs = re.search(r"^    needs: \[([^\]]+)\]$", job, re.MULTILINE)
+        self.assertIsNotNone(needs)
+        self.assertEqual({key.strip() for key in needs[1].split(",")}, set(results.values()))
+        for variable, dependency in results.items():
+            self.assertIn(f"{variable}: ${{{{ needs.{dependency}.result }}}}", step)
+        command = re.search(r"^        run: (.+)$", step, re.MULTILINE)
+        self.assertIsNotNone(command)
+        success = dict.fromkeys(results, "success")
+        self.assertEqual(subprocess.run(["/bin/sh", "-c", command[1]], env=success).returncode, 0)
+        for variable in results:
+            for outcome in ("failure", "cancelled", "skipped"):
+                with self.subTest(variable=variable, outcome=outcome):
+                    env = {**success, variable: outcome}
+                    self.assertNotEqual(subprocess.run(["/bin/sh", "-c", command[1]], env=env).returncode, 0)
 
     def test_hosted_swift_jobs_pin_xcode_and_bound_reporter_output(self) -> None:
         swift_workflows = (
