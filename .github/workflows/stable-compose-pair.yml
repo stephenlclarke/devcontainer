@@ -42,6 +42,12 @@ jobs:
           gh release download "$STABLE_TAG" -R "$COMPOSE_REPO" --dir "$assets" \
             -p compose-stable-provenance.json -p compose-runtime-pair-provenance.json \
             -p container-compose-plugin-release-arm64.tar.gz -p container-release-arm64.tar.gz
+          printf '%s  %s\n' "$STABLE_PROVENANCE" "$assets/compose-stable-provenance.json" | sha256sum --check
+          jq '{fields: keys, schemaVersion, schema, scope, kind, repository, tag, commit, source,
+               composeFields: ((.compose | objects | keys) // []), runtimePairSHA256, archiveSHA256}' \
+            "$assets/compose-stable-provenance.json"
+          jq '{fields: keys, schemaVersion, schema, scope, compose, runtime,
+               originalRuntimeLock: .originalLocks.runtime}' "$assets/compose-runtime-pair-provenance.json"
           verifier=Tools/bazel/verify_stable_compose_pair.py
           python3 "$verifier" "$assets" --tag "$STABLE_TAG" --commit "$COMPOSE_COMMIT" \
             --provenance-sha256 "$STABLE_PROVENANCE" > "$RUNNER_TEMP/runtime.json"
