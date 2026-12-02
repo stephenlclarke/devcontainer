@@ -1,0 +1,74 @@
+name: Verify stable Compose release pair
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/stable-compose-pair.yml'
+      - 'Tools/bazel/verify_stable_compose_pair.py'
+      - 'Tools/bazel/release_inputs.py'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.repository == 'stephenlclarke/devcontainer'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      COMPOSE_REPO: stephenlclarke/container-compose
+      STABLE_TAG: 0.16.0
+      COMPOSE_COMMIT: 5a60352febdbd2db04216c65b9b60443b1bf5d39
+      STABLE_PROVENANCE: b52ee7186577f440ba2089308a7ac30c672d5032e388a5df88bd336cca1a269b
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Verify the stable archives against the original runtime release
+        shell: bash
+        run: |
+          set -euo pipefail
+          require_tag() {
+            local repo="$1" tag="$2" commit="$3" refs target
+            refs="$(git ls-remote --tags "https://github.com/$repo.git" "refs/tags/$tag" "refs/tags/$tag^{}")"
+            target="$(awk '$2 ~ /\^\{\}$/ {peeled=$1} $2 !~ /\^\{\}$/ {direct=$1} END {print peeled ? peeled : direct}' <<<"$refs")"
+            test "$target" = "$commit"
+          }
+          require_tag "$COMPOSE_REPO" "$STABLE_TAG" "$COMPOSE_COMMIT"
+          gh release view "$STABLE_TAG" -R "$COMPOSE_REPO" --json isDraft,isPrerelease |
+            jq -e '.isDraft == false and .isPrerelease == false'
+          assets="$RUNNER_TEMP/stable-pair"
+          gh release download "$STABLE_TAG" -R "$COMPOSE_REPO" --dir "$assets" \
+            -p compose-stable-provenance.json -p compose-runtime-pair-provenance.json \
+            -p container-compose-plugin-release-arm64.tar.gz -p container-release-arm64.tar.gz
+          verifier=Tools/bazel/verify_stable_compose_pair.py
+          python3 "$verifier" "$assets" --tag "$STABLE_TAG" --commit "$COMPOSE_COMMIT" \
+            --provenance-sha256 "$STABLE_PROVENANCE" > "$RUNNER_TEMP/runtime.json"
+          repo="$(jq -er .repository "$RUNNER_TEMP/runtime.json")"
+          tag="$(jq -er .tag "$RUNNER_TEMP/runtime.json")"
+          require_tag "$repo" "$tag" "$(jq -er .targetCommit "$RUNNER_TEMP/runtime.json")"
+          gh release view "$tag" -R "$repo" --json isDraft | jq -e '.isDraft == false'
+          gh release download "$tag" -R "$repo" --dir "$RUNNER_TEMP/original" -p container-homebrew-arm64.tar.gz
+          cmp "$assets/container-release-arm64.tar.gz" "$RUNNER_TEMP/original/container-homebrew-arm64.tar.gz"
+          cat "$RUNNER_TEMP/runtime.json"
+      - name: Reject altered and mismatched inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          verify() {
+            python3 Tools/bazel/verify_stable_compose_pair.py "$RUNNER_TEMP/stable-pair" \
+              --tag "$STABLE_TAG" --commit "$1" --provenance-sha256 "$STABLE_PROVENANCE"
+          }
+          reject() {
+            local expected="$1" commit="$2"
+            if verify "$commit" >"$RUNNER_TEMP/result" 2>"$RUNNER_TEMP/rejection"; then
+              echo "Unexpected acceptance: $expected" >&2; return 1
+            fi
+            grep -F "$expected" "$RUNNER_TEMP/rejection"
+          }
+          reject 'stable Compose release identity mismatch' 0000000000000000000000000000000000000000
+          printf changed >> "$RUNNER_TEMP/stable-pair/container-release-arm64.tar.gz"
+          reject 'container-release-arm64.tar.gz: archive digest mismatch' "$COMPOSE_COMMIT"
+          printf changed >> "$RUNNER_TEMP/stable-pair/compose-runtime-pair-provenance.json"
+          reject 'compose-runtime-pair-provenance.json: provenance digest mismatch' "$COMPOSE_COMMIT"
