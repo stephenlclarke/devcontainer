@@ -3,8 +3,10 @@
 The hosted stable-pair check uses Compose `0.16.0` as a reference. It checks
 the two TARs and their executables against reviewed release provenance, then
 compares the bundled runtime with the original Container release download.
-This checks the handoff format. It does not select a product pin, verify
-notarisation or qualify a native runtime.
+The historical check accepts only those exact release files. A separate test
+covers the current publisher's format; it does not use the old format as a
+fallback. Neither check selects a product pin, verifies notarisation or
+qualifies a native runtime.
 
 The two Compose-hosted ARM64 archives from release `0.15.1` can be used to
 replay historical runs. Both GitHub asset identities and checksums must match

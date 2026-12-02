@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/stable-compose-pair.yml'
       - 'Tools/bazel/verify_stable_compose_pair.py'
+      - 'Tools/bazel/test_verify_stable_compose_pair.py'
+      - 'Tools/bazel/check_historical_compose_pair.py'
       - 'Tools/bazel/release_inputs.py'
 
 permissions:
@@ -25,7 +27,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Verify the stable archives against the original runtime release
+      - name: Test the current stable handoff format
+        run: python3 -m unittest discover -v -s Tools/bazel -p test_verify_stable_compose_pair.py
+      - name: Replay the historical archives against the original runtime release
         shell: bash
         run: |
           set -euo pipefail
@@ -40,7 +44,7 @@ jobs:
             jq -e '.isDraft == false and .isPrerelease == false'
           assets="$RUNNER_TEMP/stable-pair"
           gh release download "$STABLE_TAG" -R "$COMPOSE_REPO" --dir "$assets" \
-            -p compose-stable-provenance.json -p compose-runtime-pair-provenance.json \
+            -p compose-stable-provenance.json -p compose-runtime-pair-provenance.json -p compose-qualified-candidate-provenance.json \
             -p container-compose-plugin-release-arm64.tar.gz -p container-release-arm64.tar.gz
           printf '%s  %s\n' "$STABLE_PROVENANCE" "$assets/compose-stable-provenance.json" | sha256sum --check
           jq '{fields: keys, schemaVersion, schema, scope, kind, repository, tag, commit, source,
@@ -48,7 +52,7 @@ jobs:
             "$assets/compose-stable-provenance.json"
           jq '{fields: keys, schemaVersion, schema, scope, compose, runtime,
                originalRuntimeLock: .originalLocks.runtime}' "$assets/compose-runtime-pair-provenance.json"
-          verifier=Tools/bazel/verify_stable_compose_pair.py
+          verifier=Tools/bazel/check_historical_compose_pair.py
           python3 "$verifier" "$assets" --tag "$STABLE_TAG" --commit "$COMPOSE_COMMIT" \
             --provenance-sha256 "$STABLE_PROVENANCE" > "$RUNNER_TEMP/runtime.json"
           repo="$(jq -er .repository "$RUNNER_TEMP/runtime.json")"
@@ -63,7 +67,7 @@ jobs:
         run: |
           set -euo pipefail
           verify() {
-            python3 Tools/bazel/verify_stable_compose_pair.py "$RUNNER_TEMP/stable-pair" \
+            python3 Tools/bazel/check_historical_compose_pair.py "$RUNNER_TEMP/stable-pair" \
               --tag "$STABLE_TAG" --commit "$1" --provenance-sha256 "$STABLE_PROVENANCE"
           }
           reject() {

@@ -30,7 +30,7 @@ def check_binary(archive: Path, member: str, archive_sha: str, binary_sha: str) 
     if sha256(archive) != archive_sha:
         raise ValueError(f"{archive.name}: archive digest mismatch")
     found = False
-    with tarfile.open(archive, "r|gz") as package:
+    with tarfile.open(archive, "r:gz") as package:
         for entry in package:
             if entry.name.removeprefix("./") != member:
                 continue
