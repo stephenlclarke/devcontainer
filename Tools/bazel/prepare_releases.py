@@ -24,6 +24,20 @@ MAX_BYTES = 2 * 1024**3
 KERNEL_MEMBER = "./opt/kata/share/kata-containers/vmlinux-6.18.35-197-debug"
 KERNEL_BYTES = 30423552
 
+# Only this historical release predates separate Compose and runtime provenance.
+LEGACY_COMPOSE_RELEASE = {
+    "tag": "0.15.1", "releaseID": 387856368, "prerelease": False,
+    "tagObject": "4aca8f6ab4174522af294051a02b22c9dd86b3d9",
+    "commit": "81a2263adf30127a3cf774ffdaf56bd23e2f81c1",
+    "publisher": "github-actions[bot]",
+}
+LEGACY_COMPOSE_FILES = {
+    "container-compose-plugin-release-arm64.tar.gz": (
+        561300140, 32234995, "45090e11ddf3ef7a2405111caf59915cd07880026e1983241405bcaef4cd7fe7"),
+    "container-release-arm64.tar.gz": (
+        561300257, 230817039, "6620df9bca51150d2406d68f58a1aa0208d600ecf7fa0ff0b3dca0e241927e16"),
+}
+
 
 def layout(asset: dict) -> dict:
     """Only reviewed release layouts are admitted; never guess a missing binary."""
@@ -740,8 +754,11 @@ def select_compose_runtime_assets(lock: dict) -> dict:
     if len(legacy_compose) != 1 or len(legacy_runtime) != 1:
         raise ValueError("locked Compose/runtime release inputs are missing or ambiguous")
     compose, runtime = legacy_compose[0], legacy_runtime[0]
-    if any(compose[key] != runtime[key] for key in ("tag", "tagObject", "releaseID", "commit", "publisher")):
-        raise ValueError("legacy Compose and runtime assets are not from one locked release")
+    for asset in (compose, runtime):
+        file_identity = (asset["assetID"], asset["size"], asset["sha256"])
+        if (any(asset[key] != value for key, value in LEGACY_COMPOSE_RELEASE.items())
+                or file_identity != LEGACY_COMPOSE_FILES[asset["name"]]):
+            raise ValueError("only the exact historical 0.15.1 pair is supported without separate provenance")
     return {"format": "legacy-compose-bundle", "composeArchive": compose,
             "containerRuntime": runtime}
 
