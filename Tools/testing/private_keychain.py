@@ -15,6 +15,15 @@ import stat
 import time
 
 
+def require_hosted_fixture() -> None:
+    """Require a hosted job even when the fixture replaces HOME."""
+    account_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    if (os.environ.get("GITHUB_ACTIONS") != "true"
+            or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
+            or (account_home / ".config/container-stack/pause-host-tests").is_file()):
+        raise RuntimeError("Live host fixtures require GitHub-hosted Actions")
+
+
 class KeychainSettings(ctypes.Structure):
     """Security.framework's naturally aligned SecKeychainSettings layout."""
 
@@ -125,6 +134,8 @@ def operate(root: Path, action: str, *, api_factory=KeychainAPI) -> dict:
         return {'status': 'absent'}
     if action == 'create' and (path.exists() or path.with_name('login.keychain').exists()):
         raise ValueError('Private keychain already exists; reconcile instead of recreating')
+    if api_factory is KeychainAPI:
+        require_hosted_fixture()
     api = api_factory()
     if action == 'create':
         path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)

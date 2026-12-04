@@ -42,7 +42,9 @@ struct ServiceTestKeychain {
             try ProcessRunner.capturedSync(
                 executable: URL(fileURLWithPath: "/usr/bin/python3"),
                 arguments: ["-I", helper().path, action, root.path],
-                environment: ["PATH": "/usr/bin:/bin", "HOME": root.path, "TMPDIR": root.path],
+                environment: ProcessInfo.processInfo.environment
+                    .filter { ["GITHUB_ACTIONS", "RUNNER_ENVIRONMENT"].contains($0.key) }
+                    .merging(["PATH": "/usr/bin:/bin", "HOME": root.path, "TMPDIR": root.path]) { _, value in value },
                 maximumOutputBytes: 4096
             )
         }
