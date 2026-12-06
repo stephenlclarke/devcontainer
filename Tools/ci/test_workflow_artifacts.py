@@ -152,6 +152,19 @@ def is_self_hosted_selector(
     )
 
 
+def requires_github_hosted(job_source: str) -> bool:
+    """Admit only an unconditional, failing first-step environment check."""
+    first_step = re.search(
+        r'^    steps:\n(      - [\s\S]*?)(?=^      - |\Z)',
+        job_source, re.MULTILINE,
+    )
+    return first_step is not None and first_step.group(1).strip() == (
+        '      - name: Require a GitHub hosted runner\n'
+        '        shell: bash\n'
+        '        run: test "$RUNNER_ENVIRONMENT" = github-hosted'
+    ).strip()
+
+
 class WorkflowArtifactTests(unittest.TestCase):
     def test_all_external_actions_are_immutable_sha_pinned(self) -> None:
         uses_pattern = re.compile(r"^\s+uses:\s+([^@\s]+)@([^\s#]+)", re.MULTILINE)
@@ -301,13 +314,7 @@ class WorkflowArtifactTests(unittest.TestCase):
             job_source = workflow_job_block(workflow.read_text(encoding="utf-8"), job)
             # Larger hosted runner labels are organisation-specific. Require the
             # actual environment before checkout rather than trusting the label.
-            hosted_guard = re.search(
-                r'^    steps:\n'
-                r'      - name: Require a GitHub hosted runner\n'
-                r'        shell: bash\n'
-                r'        run: test "\$RUNNER_ENVIRONMENT" = github-hosted\n',
-                job_source, re.MULTILINE,
-            ) is not None
+            hosted_guard = requires_github_hosted(job_source)
             if not is_self_hosted_selector(labels, requires_github_hosted=hosted_guard):
                 continue
             checked.add((workflow.name, job))
@@ -436,6 +443,18 @@ jobs:
                 check=False,
             )
             self.assertEqual(result.returncode, expected)
+
+    def test_disabled_or_nonblocking_hosted_guards_do_not_admit_runner(self) -> None:
+        guard = (
+            '    steps:\n'
+            '      - name: Require a GitHub hosted runner\n'
+            '        shell: bash\n'
+            '        run: test "$RUNNER_ENVIRONMENT" = github-hosted\n'
+        )
+        checkout = '      - uses: actions/checkout@' + 'a' * 40 + '\n'
+        self.assertTrue(requires_github_hosted(guard + checkout))
+        for property_line in ('        if: false\n', '        continue-on-error: true\n'):
+            self.assertFalse(requires_github_hosted(guard + property_line + checkout))
 
     def test_only_known_github_hosted_selectors_skip_designated_routing(
         self,
