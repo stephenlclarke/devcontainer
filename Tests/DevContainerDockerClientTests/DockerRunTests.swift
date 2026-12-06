@@ -51,15 +51,14 @@ struct DockerRunTests {
 
     @Test
     func `run deadline still covers terminal wait after early output EOF`() async throws {
-        let transport = RunTransport(waitDelay: .milliseconds(250))
-        let start = ContinuousClock.now
+        let transport = RunTransport(waitDelay: .seconds(1))
         await #expect(throws: DockerFrontendError.self) {
             try await DockerFrontend(version: "test", executionTimeout: .milliseconds(40)).executeRun(
                 command(["--sig-proxy=false", "image"]), transport: transport,
                 output: { _ in /* Output ends immediately. */ }, warning: { _ in /* No-op fixture. */ }
             )
         }
-        #expect(start.duration(to: .now) < .milliseconds(200))
+        #expect(await transport.terminalWaitCancelled)
         #expect(transport.connection.closed)
     }
 
@@ -240,6 +239,7 @@ private actor RunTransport: DockerFrontendRunTransport {
     nonisolated let connection = RunConnection()
     let failure: String
     let waitDelay: Duration
+    private(set) var terminalWaitCancelled = false
     var targets: [String] = []
 
     init(failure: String = "", waitDelay: Duration = .zero) {
@@ -288,7 +288,12 @@ private actor RunTransport: DockerFrontendRunTransport {
     }
 
     func wait(_ request: DockerHTTPRequest) async throws -> Data {
-        try await send(request)
+        do {
+            return try await send(request)
+        } catch is CancellationError {
+            terminalWaitCancelled = true
+            throw CancellationError()
+        }
     }
 }
 
