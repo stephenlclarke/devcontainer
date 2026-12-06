@@ -180,6 +180,8 @@ downloads the compiled archives pinned for both runtime profiles. It uses the
 same importer as the build to check the compiler, SDK, release evidence, and
 archive hashes. A mismatch fails the check; it does not rebuild from source.
 This check does not run a VM or qualify the final executable.
+The organisation's `xcode-27` runner must report `RUNNER_ENVIRONMENT=github-hosted`
+before checkout. A matching label alone does not admit a self-hosted machine.
 
 The eight stock/enhanced compiled dependency layers were refreshed through their maintained producers and focused tests. Their published archives and evidence were downloaded and verified in Foundation, Containerization/Engine API, then Container SDK order. Both profiles passed executable consumption checks without recompiling imported dependencies, followed by unsigned development packaging and smoke checks. The [TLS layer handoff](docs/PR-tls-layer-consumption.md) records the release links and validation. Full runtime qualification and notarization remain separate gates.
 

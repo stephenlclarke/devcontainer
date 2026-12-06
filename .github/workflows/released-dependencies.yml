@@ -32,6 +32,10 @@ jobs:
       PYTHONDONTWRITEBYTECODE: "1"
       GH_TOKEN: ${{ github.token }}
     steps:
+      - name: Require a GitHub hosted runner
+        shell: bash
+        run: test "$RUNNER_ENVIRONMENT" = github-hosted
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0

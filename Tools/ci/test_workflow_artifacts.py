@@ -137,12 +137,16 @@ def workflow_runner_labels(
     return parsed
 
 
-def is_self_hosted_selector(labels: list[str]) -> bool:
+def is_self_hosted_selector(
+    labels: list[str], *, requires_github_hosted: bool = False,
+) -> bool:
     """Require designated routing unless a selector is known to be hosted."""
     if "self-hosted" in labels:
         return True
     if any("${{" in label for label in labels):
         raise ValueError("dynamic runs-on selectors cannot prove hosted isolation")
+    if labels == ["xcode-27"] and requires_github_hosted:
+        return False
     return not (
         len(labels) == 1 and labels[0] in GITHUB_HOSTED_RUNNER_LABELS
     )
@@ -294,7 +298,17 @@ class WorkflowArtifactTests(unittest.TestCase):
         checked = set()
 
         for workflow, job, labels in workflow_runner_labels(workflow_files()):
-            if not is_self_hosted_selector(labels):
+            job_source = workflow_job_block(workflow.read_text(encoding="utf-8"), job)
+            # Larger hosted runner labels are organisation-specific. Require the
+            # actual environment before checkout rather than trusting the label.
+            hosted_guard = re.search(
+                r'^    steps:\n'
+                r'      - name: Require a GitHub hosted runner\n'
+                r'        shell: bash\n'
+                r'        run: test "\$RUNNER_ENVIRONMENT" = github-hosted\n',
+                job_source, re.MULTILINE,
+            ) is not None
+            if not is_self_hosted_selector(labels, requires_github_hosted=hosted_guard):
                 continue
             checked.add((workflow.name, job))
             self.assertIn(
@@ -396,6 +410,32 @@ jobs:
     def test_dynamic_runner_selection_fails_closed(self) -> None:
         with self.assertRaisesRegex(ValueError, "cannot prove hosted isolation"):
             is_self_hosted_selector(["${{ matrix.runner }}"])
+
+    def test_larger_runner_requires_actual_hosted_environment(self) -> None:
+        self.assertTrue(is_self_hosted_selector(["xcode-27"]))
+        self.assertFalse(is_self_hosted_selector(
+            ["xcode-27"], requires_github_hosted=True,
+        ))
+        self.assertTrue(is_self_hosted_selector(
+            ["self-hosted", "xcode-27"], requires_github_hosted=True,
+        ))
+        self.assertTrue(is_self_hosted_selector(
+            ["unknown-runner"], requires_github_hosted=True,
+        ))
+
+    def test_released_dependency_guard_rejects_other_environments(self) -> None:
+        source = (WORKFLOWS / "released-dependencies.yml").read_text(encoding="utf-8")
+        step = workflow_step_block(
+            workflow_job_block(source, "admit"), "Require a GitHub hosted runner",
+        )
+        script = step.split("        run: ", 1)[1].splitlines()[0]
+        for environment, expected in (("github-hosted", 0), ("self-hosted", 1), ("", 1)):
+            result = subprocess.run(
+                ["bash", "-c", script],
+                env={**os.environ, "RUNNER_ENVIRONMENT": environment},
+                check=False,
+            )
+            self.assertEqual(result.returncode, expected)
 
     def test_only_known_github_hosted_selectors_skip_designated_routing(
         self,
