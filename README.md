@@ -1,5 +1,7 @@
 # devcontainer
 
+The unreleased Engine adapter accepts gzip-compressed tar build contexts from Docker Compose. It decodes at most 1 GiB, checks the gzip checksum, and applies the existing tar path and entry checks before extraction. This correction does not extend the qualified runtime matrix. See the [Compose build correction](docs/PR-gzip-build-context.md).
+
 Failed E07 attachment probes retain a bounded, payload-free stage summary so connection deadlines can be diagnosed without retaining identifiers or guest output. See the [diagnostic evidence handoff](docs/PR-e07-stage-diagnostics.md).
 
 Inventory cleanup captures durable identities before awaiting the native list, preserving containers created while that request is in flight. See the [creation race correction](docs/PR-inventory-creation-race.md).
