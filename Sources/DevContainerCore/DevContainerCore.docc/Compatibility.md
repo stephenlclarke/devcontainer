@@ -1,5 +1,7 @@
 # Compatibility
 
+`container devcontainer doctor` reports local prerequisites, not runtime compatibility or release qualification. The JSON `ready` field has `scope: "local-prerequisites"`; `runtimeQualification` is `"not-assessed"`. Consult the qualified compatibility matrix for supported runtime pairs.
+
 The next native campaign selects the existing immutable Apple `container` 1.4.1 and external `container-compose` 0.15.1 release assets on the designated macOS 27/Xcode 27 host. All 28 fixtures must pass in each of the three lanes, including Compose lifecycle and actual VS Code sessions. These pins identify the pending qualification inputs; they do not extend historical release support or permit old receipts to be relabeled.
 
 Compatibility is evidence-based. Each release records exact versions and

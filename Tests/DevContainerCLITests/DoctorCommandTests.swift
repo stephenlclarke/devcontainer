@@ -41,6 +41,20 @@ struct DoctorCommandTests {
         #expect(try fixture.check("container-compose", report).detail == "fixture-ready")
     }
 
+    @Test
+    func `successful unknown runtime does not imply compatibility qualification`() async throws {
+        let fixture = try DoctorFixture()
+        try fixture.script("printf '{\"version\":\"99.0.0\"}\\n'")
+        let report = try await fixture.command().report()
+        #expect(report.ready)
+        let object = try #require(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(report)) as? [String: Any]
+        )
+        #expect(object["ready"] as? Bool == true)
+        #expect(object["scope"] as? String == "local-prerequisites")
+        #expect(object["runtimeQualification"] as? String == "not-assessed")
+    }
+
     @Test(arguments: [false, true])
     func `regular files and symlinks cannot masquerade as an engine socket`(symlink: Bool) async throws {
         let fixture = try DoctorFixture()

@@ -26,7 +26,9 @@ struct DoctorCommand: AsyncParsableCommand {
         commandName: "doctor",
         abstract: "Validate the local Apple runtime and compatibility endpoint",
         discussion: "External probes have a five-second deadline and reap owned processes on cancellation. "
-            + "The engine socket check validates file ownership, type and permissions, not HTTP responsiveness."
+            + "The engine socket check validates file ownership, type and permissions, not HTTP responsiveness. "
+            + "Success means local prerequisite checks passed. "
+            + "Runtime compatibility and release qualification are not assessed."
     )
 
     @Option(name: .long, help: "Apple container executable.")
@@ -72,7 +74,9 @@ struct DoctorCommand: AsyncParsableCommand {
         return DoctorReport(
             build: DevContainerProject.buildInfo,
             checks: checks,
-            ready: checks.allSatisfy { $0.status != .fail }
+            ready: checks.allSatisfy { $0.status != .fail },
+            scope: "local-prerequisites",
+            runtimeQualification: "not-assessed"
         )
     }
 
@@ -131,7 +135,8 @@ struct DoctorCommand: AsyncParsableCommand {
             for check in report.checks {
                 print("[\(check.status.rawValue.uppercased())] \(check.name): \(check.detail)")
             }
-            print(report.ready ? "devcontainer is ready" : "devcontainer is not ready")
+            print(report.ready ? "Local prerequisite checks passed" : "Local prerequisite checks failed")
+            print("Runtime compatibility and release qualification were not assessed.")
         case "json":
             try FileHandle.standardOutput.write(JSONEncoder.pretty.encode(report))
             FileHandle.standardOutput.write(Data("\n".utf8))
@@ -254,4 +259,7 @@ struct DoctorReport: Codable, Sendable {
     let build: BuildInfo
     let checks: [DoctorCheck]
     let ready: Bool
+    /// `ready` describes only the checks above, not supported runtime versions.
+    let scope: String
+    let runtimeQualification: String
 }
