@@ -14,7 +14,8 @@ struct AppleNetworkAllocationClientTests {
     func `lookup supports the legacy and current stock name fields`(_ field: String) async throws {
         let client = LiveAppleNetworkAllocationClient { service, request in
             #if DEVCONTAINER_ENHANCED_RUNTIME
-                let namespace = ProcessInfo.processInfo.environment["CONTAINER_SERVICE_NAMESPACE"] ?? "com.apple.container"
+                let configuredNamespace = ProcessInfo.processInfo.environment["CONTAINER_SERVICE_NAMESPACE"]
+                let namespace = configuredNamespace ?? "com.apple.container"
             #else
                 let namespace = "com.apple.container"
             #endif

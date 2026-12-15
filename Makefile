@@ -10,8 +10,8 @@ endif
 SWIFT_STRICT_FLAGS ?= -Xswiftc -warnings-as-errors
 PYTHON ?= python3
 MARKDOWNLINT ?= markdownlint
-SWIFTLINT ?= swiftlint
-SWIFTFORMAT ?= swiftformat
+SWIFTLINT ?= $(PYTHON) Tools/ci/swift-style.py swiftlint
+SWIFTFORMAT ?= $(PYTHON) Tools/ci/swift-style.py swiftformat
 ACTIONLINT ?= actionlint
 SWIFT_COVERAGE_MIN ?= 90
 SWIFT_COVERAGE_CHANGED_MIN ?= 90

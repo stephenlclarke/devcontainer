@@ -1,5 +1,7 @@
 # devcontainer
 
+Swift style checks use checksum-pinned SwiftFormat 0.63.0 and SwiftLint 0.65.1 through `make format-check`, `make lint` and `make format`. They share the same tool bytes locally and in CI; Homebrew updates no longer change the formatting policy. The first use downloads verified upstream release archives into `.local/share/swift-style`. Set an absolute `SWIFT_STYLE_CACHE_ROOT` to reuse a verified cache.
+
 The unreleased Engine adapter accepts gzip-compressed tar build contexts from Docker Compose. It decodes at most 1 GiB, checks the gzip checksum, and applies the existing tar path and entry checks before extraction. This correction does not extend the qualified runtime matrix. See the [Compose build correction](docs/PR-gzip-build-context.md).
 
 `container devcontainer doctor` checks local prerequisites. A successful report does not certify the selected runtime version or complete Compose lifecycle. Pretty output states this limit; JSON retains `ready` and adds `scope: "local-prerequisites"` and `runtimeQualification: "not-assessed"`.
