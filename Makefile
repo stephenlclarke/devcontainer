@@ -376,6 +376,7 @@ swift-test: swiftpm-prepare
 		--show-bin-path)"; \
 		SWIFT_TEST_RESULT_LOG="$(SWIFT_TEST_RESULT_LOG)" \
 		SWIFT_TEST_ATTEMPTS="$(SWIFT_TEST_ATTEMPTS)" \
+		SWIFT_TEST_ACCEPT_SIGNAL_13=0 \
 		DEVCONTAINER_ENGINE_TEST_EXECUTABLE="$$TEST_BIN_PATH/devcontainer-engine" \
 		Tools/ci/run-swift-test.sh \
 		$(PYTHON) Tools/ci/run-swift-testing-products.py \
@@ -383,6 +384,7 @@ swift-test: swiftpm-prepare
 		$(SWIFT_TEST_RUNNER_FLAGS)
 
 coverage: swiftpm-prepare-coverage
+	@mkdir -p .build
 	@$(SWIFT) package dump-package > .build/swift-test-package.json
 	@worktree_changes="$$(git status --porcelain --untracked-files=all)"; \
 	if [[ -n "$$worktree_changes" ]]; then \
@@ -437,6 +439,7 @@ coverage: swiftpm-prepare-coverage
 		"$$($(SWIFT) build $(SWIFT_RESOLVED_FLAGS) \
 			--scratch-path "$(SWIFT_COVERAGE_SCRATCH_PATH)" \
 			--show-bin-path)" \
+		.build/swift-test-package.json \
 		> .build/codecov-path
 
 coverage-check: coverage

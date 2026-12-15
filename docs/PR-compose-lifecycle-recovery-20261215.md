@@ -18,6 +18,8 @@ Tool-acquisition regressions check verified cache reuse and rejection of an inco
 
 The local Swift 6.4.4 toolchain defaults to Swift Build and emits one test product per declared test target. The existing Make launcher expected a single `devcontainerPackageTests` bundle and failed before running tests. Read the current profile's package manifest and require the complete declared inventory before launching any test. Run either the legacy aggregate product or every declared split product; reject missing or mixed layouts. Continue after a product failure so later products still run, but fail the batch if any product fails. Unit, coverage and sanitizer paths share this selection and retain the existing bounded wrapper and sanitizer admission rules. No deprecated build engine or test omission is used as a workaround.
 
+Coverage export uses the same complete binary inventory. A real LLVM fixture compiles and runs two test products and three CLI objects, then confirms all five source files occur in the exported report. Mixed-result regression coverage proves that a signal-13 diagnostic and a passing later product cannot hide an earlier product failure. The unit batch also disables the outer signal-13 exception, and clean coverage checkouts create `.build` before writing the package manifest. All four product-discovery tests and the real LLVM export test pass.
+
 ## Remaining boundary
 
 Issue #117 remains open for actual Buildx restart-policy semantics. This branch does not ignore that unsupported request field. Container #307 still requires protected merge and a fresh producer/package chain. SDK guest assets and the final matched Compose release remain dependent on their exact-source validation and publication gates.

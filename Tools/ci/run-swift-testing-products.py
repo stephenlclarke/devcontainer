@@ -36,13 +36,16 @@ def run(executables, arguments, runner, invoke=subprocess.run):
     for executable in executables:
         print("Swift test product: " + executable.parent.parent.parent.name, flush=True)
         result = invoke([str(runner), str(executable), *arguments], check=False)
-        if result.returncode and not failure:
-            failure = result.returncode if result.returncode > 0 else 128 - result.returncode
+        if result.returncode:
+            print("✘ Swift test product failed with exit " + str(result.returncode), flush=True)
+            if not failure:
+                failure = result.returncode if result.returncode > 0 else 128 - result.returncode
     return failure
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--list-products", action="store_true")
     parser.add_argument("bin_directory", type=Path)
     parser.add_argument("manifest", type=Path)
     parser.add_argument("arguments", nargs=argparse.REMAINDER)
@@ -53,6 +56,10 @@ def main():
         selected = products(arguments.bin_directory, json.loads(arguments.manifest.read_text()))
     except (OSError, ValueError, KeyError, TypeError) as error:
         parser.error(str(error))
+    if arguments.list_products:
+        for executable in selected:
+            print(executable)
+        return 0
     return run(selected, arguments.arguments, Path(__file__).with_name("run-swift-testing-bundle.sh"))
 
 
