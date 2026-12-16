@@ -46,7 +46,9 @@ jobs:
         with:
           fetch-depth: 0
       - name: Install quality tools
-        run: brew install actionlint markdownlint-cli shellcheck swiftformat swiftlint
+        run: brew install actionlint markdownlint-cli shellcheck swiftlint
+      - name: Install pinned SwiftFormat
+        run: bash Tools/ci/install-swiftformat.sh
       - name: Resolve exact dependencies
         run: |
           cp Package.resolved /tmp/devcontainer-Package.resolved
@@ -88,7 +90,13 @@ jobs:
 
   stock-test:
     name: Stock Apple tests
-    runs-on: macos-26
+    runs-on: >-
+      ${{ github.repository == 'stephenlclarke/devcontainer' &&
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login == github.repository_owner &&
+          fromJSON('["self-hosted","macOS","ARM64","devcontainer-apple-stock","devcontainer-designated-mbp"]') ||
+          'macos-26' }}
     timeout-minutes: 60
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
@@ -99,21 +107,53 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Prepare isolated local stock build
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$(mktemp -d /Volumes/SSD/cf/bazel/tmp/devcontainer-stock-"$GITHUB_RUN_ID".XXXXXXXX)"
+          printf 'STOCK_LOCAL_ROOT=%s\n' "$root" >> "$GITHUB_ENV"
+          git clone --quiet --local --no-hardlinks --no-checkout "$GITHUB_WORKSPACE" "$root/source"
+          git -C "$root/source" checkout --quiet --detach "$GITHUB_SHA"
+          [[ "$(git -C "$root/source" rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          developer_dir="$(env -u DEVELOPER_DIR xcode-select -p)"
+          {
+            printf 'DEVELOPER_DIR=%s\n' "$developer_dir"
+            printf 'STOCK_WORKTREE=%s\n' "$root/source"
+            printf 'SWIFTPM_MIRROR_CONFIG=%s\n' "$root/source/.swiftpm/configuration/stock-mirrors.json"
+          } >> "$GITHUB_ENV"
+          env DEVELOPER_DIR="$developer_dir" xcodebuild -version
       - name: Select the stock dependency lock
-        run: cp Package.stock.resolved Package.resolved
+        run: |
+          cd "${STOCK_WORKTREE:-$GITHUB_WORKSPACE}"
+          cp Package.stock.resolved Package.resolved
       - name: Resolve stock dependencies
         run: |
-          cp Package.resolved /tmp/devcontainer-stock-Package.resolved
+          cd "${STOCK_WORKTREE:-$GITHUB_WORKSPACE}"
           swift package resolve
-          cmp /tmp/devcontainer-stock-Package.resolved Package.resolved
+          cmp Package.stock.resolved Package.resolved
       - name: Test stock-facing SDK and Apple Containerization
         env:
           SWIFT_TEST_ATTEMPTS: "1"
           SWIFT_TEST_TIMEOUT_SECONDS: "300"
           SWIFT_TEST_ACCEPT_SIGNAL_13: "0"
-        run: make test
+        run: |
+          cd "${STOCK_WORKTREE:-$GITHUB_WORKSPACE}"
+          if [[ "${RUNNER_ENVIRONMENT}" == self-hosted ]]; then
+            # SwiftPM on the designated Mac emits one test bundle per target.
+            swift build --disable-automatic-resolution --product devcontainer-engine --jobs 4
+            swift build --disable-automatic-resolution --product devcontainer --jobs 4
+            engine="$(swift build --show-bin-path)/devcontainer-engine"
+            export DEVCONTAINER_ENGINE_TEST_EXECUTABLE="$engine"
+            set -o pipefail
+            swift test --disable-automatic-resolution --no-parallel --jobs 4 2>&1 | tee .build/swift-test.log
+          else
+            make test
+          fi
       - name: Smoke test stock-profile products
         run: |
+          cd "${STOCK_WORKTREE:-$GITHUB_WORKSPACE}"
           .build/debug/devcontainer version --format json | jq -e '.version'
           .build/debug/devcontainer-engine --help | grep 'Apple container'
       - name: Upload stock test logs
@@ -121,9 +161,18 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: stock-test-evidence
-          path: .build/swift-test.log
+          path: ${{ env.STOCK_WORKTREE || github.workspace }}/.build/swift-test.log
           include-hidden-files: true
           if-no-files-found: ignore
+      - name: Remove isolated local stock build
+        if: always() && runner.environment == 'self-hosted' && env.STOCK_LOCAL_ROOT != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$STOCK_LOCAL_ROOT" in
+            /Volumes/SSD/cf/bazel/tmp/devcontainer-stock-"$GITHUB_RUN_ID".*) rm -rf -- "$STOCK_LOCAL_ROOT" ;;
+            *) exit 1 ;;
+          esac
 
   validate:
     name: Validate
