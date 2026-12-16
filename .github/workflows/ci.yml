@@ -140,7 +140,16 @@ jobs:
           SWIFT_TEST_ACCEPT_SIGNAL_13: "0"
         run: |
           cd "${STOCK_WORKTREE:-$GITHUB_WORKSPACE}"
-          make test
+          if [[ "${RUNNER_ENVIRONMENT}" == self-hosted ]]; then
+            # SwiftPM on the designated Mac emits one test bundle per target.
+            swift build --disable-automatic-resolution --product devcontainer-engine --jobs 4
+            swift build --disable-automatic-resolution --product devcontainer --jobs 4
+            export DEVCONTAINER_ENGINE_TEST_EXECUTABLE="$(swift build --show-bin-path)/devcontainer-engine"
+            set -o pipefail
+            swift test --disable-automatic-resolution --no-parallel --jobs 4 2>&1 | tee .build/swift-test.log
+          else
+            make test
+          fi
       - name: Smoke test stock-profile products
         run: |
           cd "${STOCK_WORKTREE:-$GITHUB_WORKSPACE}"
