@@ -531,6 +531,13 @@ extension AppleContainerRuntime {
             )
         }
 
+        private func launchGeneratedHostsProcess(id: String, spec: ExecSpec) async throws -> any RuntimeProcessSession {
+            if let launch = generatedHostsProcess {
+                return try await launch(id, spec)
+            }
+            return try await startDirectProcess(containerID: id, spec: spec)
+        }
+
         private func runGeneratedHostsProcess(
             id: String,
             command: [String],
@@ -546,10 +553,12 @@ extension AppleContainerRuntime {
             }
             try context.checkActive()
             return try await RuntimeRequestScope.withDeadline {
-                let session = try await self.startDirectProcess(
-                    containerID: id,
-                    spec: ExecSpec(command: command, user: "0:0", attachStandardInput: input != nil)
-                )
+                let spec = ExecSpec(command: command, user: "0:0", attachStandardInput: input != nil)
+                let session: any RuntimeProcessSession = if let launch = self.generatedHostsProcess {
+                    try await launch(id, spec)
+                } else {
+                    try await self.startDirectProcess(containerID: id, spec: spec)
+                }
                 return try await withTaskCancellationHandler {
                     do {
                         if let input {
@@ -572,12 +581,7 @@ extension AppleContainerRuntime {
                                 diagnostic.append(frame.data.prefix(maximumBytes - diagnostic.count))
                             }
                         }
-                        guard try await session.wait() == 0 else {
-                            throw DevContainerError(
-                                .runtimeUnavailable,
-                                message: "Container hosts process failed: \(String(bytes: diagnostic, encoding: .utf8) ?? "Invalid UTF-8")"
-                            )
-                        }
+                        try await Self.checkGeneratedHostsExit(session.wait(), diagnostic: diagnostic)
                         return output
                     } catch {
                         await session.cancel()
@@ -586,6 +590,13 @@ extension AppleContainerRuntime {
                 } onCancel: {
                     Task { await session.cancel() }
                 }
+            }
+        }
+
+        private static func checkGeneratedHostsExit(_ status: Int32, diagnostic: Data) throws {
+            guard status == 0 else {
+                let message = String(bytes: diagnostic, encoding: .utf8) ?? "Invalid UTF-8"
+                throw DevContainerError(.runtimeUnavailable, message: "Container hosts process failed: \(message)")
             }
         }
     #endif

@@ -10,6 +10,7 @@ import ContainerResource
 import DevContainerModel
 import DevContainerRuntimeSPI
 import Foundation
+import Testing
 
 extension AppleContainerCreateTests {
     actor Creator: AppleContainerCreateClient, AppleContainerInventoryClient, AppleContainerBootstrapClient,
@@ -156,4 +157,42 @@ extension AppleContainerCreateTests {
             // This in-memory lifecycle fixture owns no transport connection.
         }
     }
+}
+
+actor StockHostsProcess: RuntimeProcessSession {
+    private(set) var commands: [[String]] = []
+    private(set) var updatedHosts = ""
+
+    nonisolated var frames: AsyncThrowingStream<RuntimeIOFrame, any Error> {
+        AsyncThrowingStream { continuation in
+            continuation.yield(.init(channel: .standardOutput, data: Data("127.0.0.1 localhost\n".utf8)))
+            continuation.finish()
+        }
+    }
+
+    func launch(_ spec: ExecSpec) -> any RuntimeProcessSession {
+        commands.append(spec.command)
+        return self
+    }
+
+    func write(_ data: Data) {
+        updatedHosts = String(data: data, encoding: .utf8) ?? ""
+    }
+
+    func expectReconciledHosts() {
+        #expect(updatedHosts.contains("127.0.0.1 localhost"))
+        #expect(updatedHosts.contains("192.0.2.8 app"))
+        #expect(commands == [
+            ["/bin/cat", "/etc/hosts"],
+            ["/bin/sh", "-c", "cat > /etc/hosts"]
+        ])
+    }
+
+    func closeStandardInput() {}
+    func resize(width _: UInt16, height _: UInt16) {}
+    func wait() -> Int32 {
+        0
+    }
+
+    func cancel() {}
 }

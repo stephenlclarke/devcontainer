@@ -898,7 +898,8 @@ struct FakeAppleCLI {
         networks: any AppleNetworkClient = AppleNetworkClientAdapter(),
         allocations: any AppleNetworkAllocationClient = LiveAppleNetworkAllocationClient(),
         files: any AppleContainerFileClient = LiveAppleContainerFileClient(client: ContainerClient()),
-        inventory: (any AppleContainerInventoryClient)? = nil
+        inventory: (any AppleContainerInventoryClient)? = nil,
+        generatedHostsProcess: AppleContainerRuntime.GeneratedHostsProcess? = nil
     ) throws -> AppleContainerRuntime {
         try AppleContainerRuntime(
             executable: executable,
@@ -918,7 +919,7 @@ struct FakeAppleCLI {
                 networks: networks,
                 overrides: .init(
                     allocatedNetworks: allocations, bootstrap: bootstrap,
-                    images: images, creator: creator
+                    images: images, creator: creator, generatedHostsProcess: generatedHostsProcess
                 )
             )
         )

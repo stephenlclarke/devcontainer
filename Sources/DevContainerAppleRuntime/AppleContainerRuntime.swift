@@ -71,29 +71,35 @@ public actor AppleContainerRuntime: DevContainerRuntime {
         let handoff: (any AppleContainerLoggingHandoffClient)?
     }
 
+    typealias GeneratedHostsProcess = @Sendable (String, ExecSpec) async throws -> any RuntimeProcessSession
+
     struct DirectClientOverrides {
         let allocatedNetworks: (any AppleNetworkAllocationClient)?
         let bootstrap: (any AppleContainerBootstrapClient)?
         let images: (any AppleImageIdentityClient)?
         let creator: (any AppleContainerCreateClient)?
         let logging: LoggingClients
+        let generatedHostsProcess: GeneratedHostsProcess?
 
         init(
             allocatedNetworks: (any AppleNetworkAllocationClient)? = nil,
             bootstrap: (any AppleContainerBootstrapClient)? = nil,
             images: (any AppleImageIdentityClient)? = nil,
             creator: (any AppleContainerCreateClient)? = nil,
-            logging: LoggingClients = LoggingClients(records: nil, handoff: nil)
+            logging: LoggingClients = LoggingClients(records: nil, handoff: nil),
+            generatedHostsProcess: GeneratedHostsProcess? = nil
         ) {
             self.allocatedNetworks = allocatedNetworks
             self.bootstrap = bootstrap
             self.images = images
             self.creator = creator
             self.logging = logging
+            self.generatedHostsProcess = generatedHostsProcess
         }
     }
 
     struct DirectClients {
+        let generatedHostsProcess: GeneratedHostsProcess?
         let api: ContainerClient
         let bootstrap: any AppleContainerBootstrapClient
         let inventory: any AppleContainerInventoryClient
@@ -112,6 +118,7 @@ public actor AppleContainerRuntime: DevContainerRuntime {
             networks: any AppleNetworkClient,
             overrides: DirectClientOverrides = .init()
         ) {
+            generatedHostsProcess = overrides.generatedHostsProcess
             self.api = api
             bootstrap = overrides.bootstrap ?? LiveAppleContainerBootstrapClient()
             self.inventory = inventory
@@ -133,6 +140,7 @@ public actor AppleContainerRuntime: DevContainerRuntime {
     public let executable: URL
     let environment: [String: String]
     let useDirectProcessAPI: Bool
+    let generatedHostsProcess: GeneratedHostsProcess?
     let useDirectContainerAPI: Bool
     let apiClient: ContainerClient
     let bootstrapClient: any AppleContainerBootstrapClient
@@ -219,6 +227,7 @@ public actor AppleContainerRuntime: DevContainerRuntime {
         self.executable = resolved
         self.environment = Self.filteredEnvironment(environment)
         self.useDirectProcessAPI = useDirectProcessAPI
+        generatedHostsProcess = clients.generatedHostsProcess
         self.useDirectContainerAPI = useDirectContainerAPI
         apiClient = clients.api
         bootstrapClient = clients.bootstrap
