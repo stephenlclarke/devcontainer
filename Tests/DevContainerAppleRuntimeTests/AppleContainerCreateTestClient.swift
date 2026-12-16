@@ -181,7 +181,7 @@ actor StockHostsProcess: RuntimeProcessSession {
 
     func expectReconciledHosts() {
         #expect(updatedHosts.contains("127.0.0.1 localhost"))
-        #expect(updatedHosts.contains("192.0.2.8 app"))
+        #expect(updatedHosts.contains("192.0.2.9 database"))
         #expect(commands == [
             ["/bin/cat", "/etc/hosts"],
             ["/bin/sh", "-c", "cat > /etc/hosts"]
