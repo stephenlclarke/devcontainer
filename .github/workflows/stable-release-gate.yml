@@ -159,7 +159,7 @@ jobs:
           )"
           test "${version}" = "${RELEASE_TAG}"
       - name: Install quality tools
-        run: brew install actionlint markdownlint-cli shellcheck swiftformat swiftlint
+        run: brew install actionlint markdownlint-cli shellcheck
       - name: Run hosted release gate
         env:
           RELEASE_TAG: ${{ inputs.ref }}
