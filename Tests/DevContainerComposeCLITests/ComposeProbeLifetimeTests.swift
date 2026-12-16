@@ -68,16 +68,17 @@ extension DevContainerComposeCommandTests {
 
     @Test
     func `volume discovery timeout preserves ownership and reaps child`() async throws {
-        let fixture = try ProbeFixture(body: "printf '%s' $$ > \"$PROBE_PID\"; exec /bin/sleep 2")
+        let fixture = try ProbeFixture(
+            body: "printf '%s' $$ > \"$PROBE_PID\"; /bin/sleep 5; : > \"$PROBE_PID.completed\""
+        )
         let context = RuntimeRequestContext(deadline: Date().addingTimeInterval(0.5))
-        let started = ContinuousClock.now
         #expect(try await RuntimeRequestScope.$context.withValue(context) {
             try await DevContainerComposeCommand.run(
                 arguments: ["--project-name", "probe", "down"], environment: fixture.environment
             )
         } == 0)
-        #expect(started.duration(to: .now) < .milliseconds(1500))
         try fixture.expectReaped()
+        #expect(!FileManager.default.fileExists(atPath: fixture.pid.path + ".completed"))
         let store = try SQLiteStateStore(path: fixture.state)
         #expect(try await store.project(key: fixture.key) != nil)
     }
