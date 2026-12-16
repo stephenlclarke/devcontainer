@@ -35,7 +35,7 @@ while IFS= read -r executable; do
   TEST_BINARIES+=("$executable")
 done <<< "$test_binary_list"
 
-if (( ${#RAW_PROFILES[@]} == 0 )); then
+if [[ -z "${RAW_PROFILES[0]:-}" ]]; then
   printf 'no Swift coverage profiles found in %s\n' "$PROFILE_DIRECTORY" >&2
   exit 2
 fi
@@ -47,7 +47,7 @@ for executable in "$DEVCONTAINER" "$DEVCONTAINER_COMPOSE" "$DEVCONTAINER_DOCKER"
 done
 
 "$LLVM_PROFDATA" merge -sparse "${RAW_PROFILES[@]}" -o "$PROFILE_DATA"
-OBJECTS=()
+OBJECTS=(-object "$DEVCONTAINER" -object "$DEVCONTAINER_COMPOSE" -object "$DEVCONTAINER_DOCKER")
 for (( index = 1; index < ${#TEST_BINARIES[@]}; index++ )); do
   OBJECTS+=(-object "${TEST_BINARIES[index]}")
 done
@@ -55,9 +55,6 @@ done
   -instr-profile "$PROFILE_DATA" \
   "${TEST_BINARIES[0]}" \
   "${OBJECTS[@]}" \
-  -object "$DEVCONTAINER" \
-  -object "$DEVCONTAINER_COMPOSE" \
-  -object "$DEVCONTAINER_DOCKER" \
   >"$OUTPUT"
 
 printf '%s\n' "$OUTPUT"
