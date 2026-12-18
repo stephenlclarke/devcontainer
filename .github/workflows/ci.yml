@@ -46,7 +46,9 @@ jobs:
         with:
           fetch-depth: 0
       - name: Install quality tools
-        run: brew install actionlint markdownlint-cli shellcheck swiftformat swiftlint
+        run: brew install actionlint markdownlint-cli shellcheck swiftlint
+      - name: Install pinned SwiftFormat
+        run: bash Tools/ci/install-swiftformat.sh
       - name: Resolve exact dependencies
         run: |
           cp Package.resolved /tmp/devcontainer-Package.resolved
