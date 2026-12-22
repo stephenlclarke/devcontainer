@@ -377,13 +377,13 @@ jobs:
                 workflow_runner_labels([workflow])
 
     def test_development_contract_declares_the_required_ruby(self) -> None:
-        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        guide = (ROOT / "docs/GETTING-STARTED.md").read_text(encoding="utf-8")
         build = (ROOT / "BUILD.md").read_text(encoding="utf-8")
         bootstrap = (ROOT / "Tools" / "ci" / "bootstrap.sh").read_text(
             encoding="utf-8"
         )
 
-        self.assertIn("standard JSON and Psych YAML libraries", readme)
+        self.assertIn("standard JSON and Psych YAML libraries", guide)
         self.assertIn("Ruby 2.7 or newer with JSON and Psych", build)
         self.assertIn("standard JSON and\nPsych YAML libraries", build)
         self.assertIn('minimum_ruby_version="2.7"', bootstrap)
