@@ -6,6 +6,9 @@ self-hosted-runner:
     - devcontainer-docker
     - devcontainer-release
     - devcontainer-designated-mbp
+    # actionlint uses this list for all custom labels. The first workflow step
+    # separately requires GitHub's actual hosted environment for this runner.
+    - xcode-27
 
 # Configuration variables in array of strings defined in your repository or
 # organization. `null` means disabling configuration variables check.
