@@ -1,8 +1,8 @@
 {
-  "archiveSHA256": "05390252b4cb98ad15e5e14578c2549efc882bfb424bd827080aa11d640cc003",
+  "archiveSHA256": "f8c25b0c768736f7aef4e034661997e68db9d81a4bcd757618d3891510fbf2a0",
   "asset": "swift-argument-parser-darwin-arm64-opt.tar.gz",
   "evidenceAsset": "release-evidence.json",
-  "evidenceSHA256": "6898336341bc81b5b693d3daaf28422089cf742927d3f04ba23d8939d3a58399",
+  "evidenceSHA256": "06c5acda6345ca1b7e66101666310757a603cc91ab0c6722389eb0f25fe21596",
   "manifest": {
     "configuration": "opt",
     "files": {
@@ -23,7 +23,7 @@
     },
     "package": "swift-argument-parser",
     "platform": "darwin-arm64",
-    "producerCommit": "15361ce5f55a6b8ab3242e89650a188766b47581",
+    "producerCommit": "424670cb4489d6edabbe6fd49efeb97f29028e28",
     "producerRepository": "stephenlclarke/container",
     "schema": 1,
     "sourceCommit": "6a52f3251125d74daf04fcbd5e6f08a75d074382",
@@ -37,12 +37,12 @@
       "sdkSettingsSHA256": "7b93ad7e534cc4b31c6a4e39d19b5e0288acf2168c2649479a796d1cb51939fb",
       "sdkVersion": "27.0",
       "swiftVersion": "Apple Swift version 6.4 (swiftlang-6.4.0.34.1 clang-2100.3.34.1)\nTarget: arm64-apple-macosx27.0.0",
-      "swiftcSHA256": "cf81104bf554eef05e28a8bb5285c763f1323b4511b944d755d8bdd6cb8db717",
+      "swiftcSHA256": "84b410d8143298f90ab0b721d488dab90e2fdbf23577ae6186162832a1155cb7",
       "xcodeVersion": "Xcode 27.0\nBuild version 27A266a"
     },
     "upstream": "apple/swift-argument-parser"
   },
   "repository": "stephenlclarke/container",
   "schema": 1,
-  "tag": "layer-argument-parser-6a52f3251125-ef5a65929c858802"
+  "tag": "layer-argument-parser-6a52f3251125-92bc7a7d13d61f4d"
 }
