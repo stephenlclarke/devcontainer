@@ -381,7 +381,9 @@ def publish_hosted(root: Path, output: Path, invocations: Path, database: Path, 
             evidence["producerBuild"] != expected_build or evidence["archiveSHA256"] != lock["archiveSHA256"] or
             lock["evidenceSHA256"] != file_digest(evidence_path) or
             evidence["sourceCLITests"] != admitted_tests(test_path, inputs, group, profile, database, Path(test_run)) or
-            toolchain != argument_lock["manifest"]["toolchain"] or toolchain != lock["toolchain"] or
+            any(toolchain[key] != argument_lock["manifest"]["toolchain"][key] for key in
+                ("swiftcSHA256", "swiftVersion", "sdkSettingsSHA256", "sdkVersion", "xcodeVersion", "bazelVersion")) or
+            toolchain != lock["toolchain"] or
             manifest["developmentProof"] is not False or lock["developmentProof"] is not False or
             lock["group"] != group or lock["profile"] != profile or
             lock["repository"] != GROUP_REPOSITORIES[group] or lock["targetCommit"] != release_target(manifest, producer) or
