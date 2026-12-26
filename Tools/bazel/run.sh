@@ -19,7 +19,7 @@ bazel_root="$SSD_VOLUME/cf/bazel"
 if [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted &&
       "${RUNNER_OS:-}" == macOS && "${RUNNER_ARCH:-}" == ARM64 &&
       "${RUNNER_TEMP:-}" == /* && -d "$RUNNER_TEMP" ]]; then
-    bazel_root="$(cd "$RUNNER_TEMP" && pwd -P)/devcontainer-bazel"
+    bazel_root="$(cd "$RUNNER_TEMP" && pwd -P)/cfb"
 fi
 BAZEL_ROOT="$bazel_root"
 
@@ -380,13 +380,14 @@ run_bazel() {
     esac
     case "$command" in
         test|coverage)
-            # Bazel's target-only scratch hash collides across workspaces.
-            # Keep this namespace short enough for Darwin Unix socket paths.
-            local scratch_key
-            scratch_key="$(printf '%s' "$repo" | /usr/bin/shasum -a 256)" || return
-            bazel_args+=("--test_tmpdir=$BAZEL_ROOT/t/${scratch_key:0:12}")
-            if [[ "$BAZEL_ROOT" != "$SSD_VOLUME/cf/bazel" ]]; then
-                bazel_args+=("--test_env=DEVCONTAINER_HOSTED_BAZEL_ROOT=$BAZEL_ROOT")
+            # Hosted jobs have private runner scratch. A second workspace
+            # hash there would overflow Darwin's 104-byte Unix socket paths.
+            if [[ "$BAZEL_ROOT" == "$SSD_VOLUME/cf/bazel" ]]; then
+                local scratch_key
+                scratch_key="$(printf '%s' "$repo" | /usr/bin/shasum -a 256)" || return
+                bazel_args+=("--test_tmpdir=$BAZEL_ROOT/t/${scratch_key:0:12}")
+            else
+                bazel_args+=("--test_tmpdir=$BAZEL_ROOT/t" "--test_env=DEVCONTAINER_HOSTED_BAZEL_ROOT=$BAZEL_ROOT")
             fi ;;
         *) : ;; # Only test executions need test scratch.
     esac

@@ -113,6 +113,6 @@ jobs:
           path: |
             ${{ runner.temp }}/layer-*
             ${{ runner.temp }}/producer-*.log
-            ${{ runner.temp }}/devcontainer-bazel/invocations
+            ${{ runner.temp }}/cfb/invocations
             ~/Library/Application Support/ContainerFamily/retained/workflow/bazel-evidence.sqlite
           if-no-files-found: warn

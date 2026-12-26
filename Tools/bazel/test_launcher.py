@@ -237,6 +237,23 @@ class LauncherTests(unittest.TestCase):
         for socket in ("/bc-12345678/engine.sock", "/dcp-12345678/provider.sock"):
             self.assertLess(len(paths[0] + "/_tmp/" + "a" * 32 + socket), 104)
 
+    def test_hosted_socket_fixtures_fit_darwin_sun_path(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            environment = dict(os.environ, GITHUB_ACTIONS="true", RUNNER_ENVIRONMENT="github-hosted",
+                               RUNNER_OS="macOS", RUNNER_ARCH="ARM64", RUNNER_TEMP=directory)
+            result = subprocess.run(
+                ["/bin/bash", "-c", 'source "$1"; clean_environment() { printf "%s\\0" "$@"; }; '
+                 'run_bazel /repo test /invocation /pinned-bazel stock //:DevContainerServiceTests',
+                 "test", str(SCRIPT)], env=environment, capture_output=True, text=True, check=True)
+            arguments = result.stdout.split("\0")
+            scratch, = [Path(arg.split("=", 1)[1]) for arg in arguments if arg.startswith("--test_tmpdir=")]
+            relative = scratch.relative_to(Path(directory).resolve())
+            self.assertEqual(relative, Path("cfb/t"))
+            self.assertIn(f"--test_env=DEVCONTAINER_HOSTED_BAZEL_ROOT={scratch.parent}", arguments)
+            base = Path("/Users/runner/work/_temp") / relative / "_tmp" / ("a" * 32)
+            for socket in ("12345678/engine.sock", "rg-12345678/p.sock", "dcp-12345678/provider.sock"):
+                self.assertLess(len(os.fsencode(base / socket)), 104)
+
     def test_build_environment_excludes_credentials_and_shell_hooks(self) -> None:
         result = subprocess.run(
             ["/bin/bash", "-c", 'source "$1"; export UNRELATED_SECRET=fixture-secret BASH_ENV=/does/not/exist PYTHONPATH=/untrusted GIT_TERMINAL_PROMPT=1 GIT_ASKPASS=/untrusted SSH_ASKPASS=/untrusted GCM_INTERACTIVE=always SSH_ASKPASS_REQUIRE=force GIT_SSH_COMMAND=/untrusted; clean_environment /usr/bin/env',

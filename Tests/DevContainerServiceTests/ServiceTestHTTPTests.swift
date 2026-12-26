@@ -6,6 +6,9 @@ import DevContainerTestStorage
 import Foundation
 import Testing
 
+/// Each synchronous probe waits for a detached process task. Keep a worker
+/// available to run that task on small hosted Macs.
+@Suite(.serialized)
 struct ServiceTestHTTPTests {
     @Test
     func `GET accepts success and rejects an HTTP failure`() throws {
