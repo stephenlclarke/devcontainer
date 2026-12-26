@@ -492,7 +492,7 @@ execute_invocation() {
         "$status" "$validation" "$suite" > "$invocation/outcome.json"
     # Failed completed runs are retained too; an interrupted/incomplete BEP is
     # deliberately not sealed as a result. Nothing schedules a retry here.
-    /usr/bin/python3 "$TOOL_DIRECTORY/retain_evidence.py" "$invocation/events.json" || {
+    /usr/bin/python3 "$TOOL_DIRECTORY/retain_evidence.py" --scratch-root "$BAZEL_ROOT" "$invocation/events.json" || {
         error "Evidence retention failed; preserve $invocation before another invocation."; return 2;
     }
     [[ "$status" == 0 ]] || return "$status"
