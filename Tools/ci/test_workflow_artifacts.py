@@ -536,13 +536,14 @@ jobs:
             4,
         )
         self.assertEqual(
-            makefile.count("Tools/ci/run-swift-testing-bundle.sh"),
+            makefile.count("Tools/ci/run-swift-testing-products.py"),
             4,
         )
         self.assertEqual(
-            makefile.count("devcontainerPackageTests.xctest/Contents/MacOS"),
+            makefile.count("$(SWIFT) package dump-package > .build/swift-test-package.json"),
             4,
         )
+        self.assertNotIn("devcontainerPackageTests.xctest/Contents/MacOS", makefile)
         self.assertEqual(makefile.count("--enable-code-coverage"), 5)
         self.assertEqual(makefile.count("--sanitize=address"), 3)
         self.assertEqual(makefile.count("--sanitize=thread"), 3)
@@ -595,7 +596,8 @@ jobs:
         ]
         self.assertIn("$(SWIFT_STRICT_FLAGS)", swift_test)
         self.assertIn("Tools/ci/run-swift-test.sh", swift_test)
-        self.assertIn("Tools/ci/run-swift-testing-bundle.sh", swift_test)
+        self.assertIn("Tools/ci/run-swift-testing-products.py", swift_test)
+        self.assertIn("$(SWIFT) package dump-package", swift_test)
 
         resolved = json.loads(
             (ROOT / "Package.stock.resolved").read_text(encoding="utf-8")
