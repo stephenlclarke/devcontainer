@@ -2,7 +2,9 @@ name: Hosted dependency layer candidate
 
 on:
   push:
-    branches: [build/hosted-dependency-layers]
+    branches:
+      - build/hosted-dependency-layers
+      - build/hosted-dependency-layers-*
   workflow_dispatch:
     inputs:
       group:
@@ -50,16 +52,20 @@ jobs:
           Tools/bazel/run.sh info output_base
 
       - name: Build and qualify the dependency archives
-        if: github.event_name == 'workflow_dispatch'
         shell: bash
         env:
-          GROUP: ${{ inputs.group }}
+          REQUESTED_GROUP: ${{ inputs.group }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           root="$(pwd -P)"
           argument_lock="$root/Tools/bazel/artifacts/argument-parser.lock.json"
-          case "$GROUP" in
+          group="$REQUESTED_GROUP"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            group="${GITHUB_REF_NAME#build/hosted-dependency-layers-}"
+            [[ "$group" != "$GITHUB_REF_NAME" ]] || exit 0
+          fi
+          case "$group" in
             foundation)
               lower=(--config=prebuilt-argument-parser)
               tests=(//:DevContainerCLITests //:DevContainerServiceTests)
@@ -80,10 +86,10 @@ jobs:
           esac
           python3 Tools/bazel/artifacts/import_argument_parser.py prepare
           for profile in stock enhanced; do
-            output="$RUNNER_TEMP/layer-$GROUP-$profile"
+            output="$RUNNER_TEMP/layer-$group-$profile"
             python3 Tools/bazel/artifacts/foundation.py produce \
               --root "$root" --output "$output" --profile "$profile" \
-              --group "$GROUP" --lower-lock "$argument_lock" > "$RUNNER_TEMP/producer-$profile.log"
+              --group "$group" --lower-lock "$argument_lock" > "$RUNNER_TEMP/producer-$profile.log"
             if ! Tools/bazel/run.sh test --config=release --config="$profile" "${lower[@]}" \
               --nocache_test_results "${tests[@]}" 2> "$output/test.stderr.log"; then
               tail -n 80 "$output/test.stderr.log"
@@ -96,14 +102,14 @@ jobs:
               --output "$output/release-evidence.json"
             python3 Tools/bazel/artifacts/layer_release.py write-lock --root "$root" \
               --receipt "$output/receipt.json" --evidence "$output/release-evidence.json" \
-              --output "$output/$GROUP-$profile.lock.json"
+              --output "$output/$group-$profile.lock.json"
           done
 
       - name: Retain the archive and independently replayable evidence
-        if: always() && github.event_name == 'workflow_dispatch'
+        if: always() && (github.event_name == 'workflow_dispatch' || github.ref_name != 'build/hosted-dependency-layers')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: hosted-${{ inputs.group }}-${{ github.sha }}
+          name: hosted-dependency-layers-${{ github.sha }}
           path: |
             ${{ runner.temp }}/layer-*
             ${{ runner.temp }}/producer-*.log
