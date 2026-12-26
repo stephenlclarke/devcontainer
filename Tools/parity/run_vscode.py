@@ -947,6 +947,7 @@ class VSCodeLane:
                 "container-compose" if self.lane == "container-compose" else "stock"
             )
         if self.lane == "container-compose":
+            environment["DEVCONTAINER_BACKEND"] = "container-compose"
             environment["DEVCONTAINER_COMPOSE_PROVIDER"] = "container-compose"
             environment["DEVCONTAINER_COMPOSE_BIN"] = self.runtime.provider_executable(
                 "DEVCONTAINER_COMPOSE_BIN", shutil.which("container-compose") or "container-compose"

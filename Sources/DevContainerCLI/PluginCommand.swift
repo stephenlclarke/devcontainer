@@ -15,6 +15,7 @@
 //===----------------------------------------------------------------------===//
 
 import ArgumentParser
+import DevContainerCore
 import DevContainerModel
 import DevContainerProcess
 import Foundation
@@ -151,6 +152,10 @@ struct PluginRegistration {
 
 enum ContainerInstallRootResolver {
     static func resolve(container: URL, timeout: TimeInterval = 5) throws -> URL {
+        try DevContainerExecutablePolicy.requireAppleContainer(
+            container.path,
+            name: "plug-in runtime executable"
+        )
         guard timeout.isFinite, timeout > 0 else {
             throw ValidationError("installation probe timeout must be finite and positive")
         }

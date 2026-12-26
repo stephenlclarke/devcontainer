@@ -94,13 +94,16 @@ extension AppleContainerRuntime {
         }
     }
 
-    func resolvedImages(context: RuntimeRequestContext) async throws -> [ResolvedAppleImage] {
+    func resolvedImages(context: RuntimeRequestContext, requestedPlatform: String? = nil) async throws -> [ResolvedAppleImage] {
         try context.checkActive()
         let result = try await command(["image", "list", "--format", "json"])
         try requireSuccess(result, operation: "image list")
         var images: [ResolvedAppleImage] = []
         for value in try parseJSONObjectArray(result.standardOutput) {
-            guard var snapshot = imageSnapshot(value),
+            if requestedPlatform != nil, imageSnapshot(value, requestedPlatform: requestedPlatform) == nil {
+                continue
+            }
+            guard var snapshot = imageSnapshot(value, requestedPlatform: requestedPlatform),
                   let configuration = value["configuration"] as? [String: Any],
                   let reference = configuration["name"] as? String,
                   let descriptor = configuration["descriptor"] as? [String: Any],
@@ -110,6 +113,7 @@ extension AppleContainerRuntime {
                       let platform = $0["platform"] as? [String: Any]
                       return platform?["architecture"] as? String == snapshot.architecture
                           && platform?["os"] as? String == snapshot.operatingSystem
+                          && platform?["variant"] as? String == snapshot.variant
                   }), let platform = variant["platform"] as? [String: Any]
             else {
                 throw DevContainerError(
@@ -197,8 +201,8 @@ extension AppleContainerRuntime {
         return normalizedImageReference(repository)
     }
 
-    func resolvedImage(reference: String, context: RuntimeRequestContext) async throws -> ResolvedAppleImage {
-        let images = try await resolvedImages(context: context)
+    func resolvedImage(reference: String, requestedPlatform: String? = nil, context: RuntimeRequestContext) async throws -> ResolvedAppleImage {
+        let images = try await resolvedImages(context: context, requestedPlatform: requestedPlatform)
         guard var image = images.first(where: { $0.matches(reference) }) else {
             throw DevContainerError(.notFound, message: "image \(reference) was not found")
         }

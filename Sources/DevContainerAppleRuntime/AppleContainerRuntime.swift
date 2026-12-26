@@ -61,6 +61,12 @@ public actor AppleContainerRuntime: DevContainerRuntime {
         let dns: Bool
     }
 
+    private struct NativeBuildInput {
+        let contextRoot: URL
+        let dockerfile: URL
+        let temporary: TemporaryDirectory?
+    }
+
     struct StorageRoots {
         let volumes: URL?
         let transfers: URL?
@@ -162,9 +168,9 @@ public actor AppleContainerRuntime: DevContainerRuntime {
     var containerIO: [String: AppleContainerIO] = [:]
     var containerIOClosures: [String: AppleContainerIOClosure] = [:]
     var containerStartOperations: [String: ContainerStartOperation] = [:]
-    var containerMetadataAdoptionOperations:
-        [String: ContainerMetadataAdoptionOperation] = [:]
+    var containerMetadataAdoptionOperations: [String: ContainerMetadataAdoptionOperation] = [:]
     var automaticRemovalRegistrations: [String: UUID] = [:]
+    var automaticRemovalTasks: [String: Task<Void, Never>] = [:]
     var containerLifecycleMutationRegistrations: [String: Set<UUID>] = [:]
     var containerLifecycleMutationRevision: UInt64 = 0
     var directProcessLaunchTail: Task<Void, Never>?
@@ -183,6 +189,10 @@ public actor AppleContainerRuntime: DevContainerRuntime {
         volumeRoot: URL? = nil,
         transferRoot: URL? = nil
     ) throws {
+        try DevContainerExecutablePolicy.requireAppleContainer(
+            executable.path,
+            name: "Apple container CLI"
+        )
         let apiClient = ContainerClient()
         try self.init(
             executable: executable,
@@ -210,6 +220,10 @@ public actor AppleContainerRuntime: DevContainerRuntime {
         clients: DirectClients
     ) throws {
         let resolved = executable.standardizedFileURL
+        try DevContainerExecutablePolicy.requireAppleContainer(
+            resolved.path,
+            name: "Apple container CLI"
+        )
         guard resolved.isFileURL, FileManager.default.isExecutableFile(atPath: resolved.path) else {
             throw DevContainerError(
                 .runtimeUnavailable,
@@ -245,10 +259,11 @@ public actor AppleContainerRuntime: DevContainerRuntime {
 public extension AppleContainerRuntime {
     func descriptor(context: RuntimeRequestContext) async throws -> ProtocolDescriptor {
         let record = try await appleVersionRecord(context: context)
+        let provider = try Self.backendProvider(record)
         directContainerInventorySupported =
-            Self.supportsDirectContainerInventory(record)
+            provider == .stock
         return ProtocolDescriptor(
-            provider: Self.backendProvider(record),
+            provider: provider,
             providerVersion: record.version,
             providerCommit: record.commit ?? "unspecified",
             distribution: record.distribution ?? "apple",
@@ -285,18 +300,36 @@ public extension AppleContainerRuntime {
         return record
     }
 
-    private static func supportsDirectContainerInventory(
-        _ record: AppleVersionRecord
-    ) -> Bool {
-        (record.distribution ?? "apple") == "apple"
-    }
-
     private static func backendProvider(
         _ record: AppleVersionRecord
-    ) -> BackendProvider {
-        (record.distribution ?? "apple") == "apple"
-            ? .stock
-            : .containerCompose
+    ) throws -> BackendProvider {
+        let distribution = record.distribution ?? "apple"
+        switch distribution {
+        case "apple":
+            guard record.source == nil || record.source == "apple/container" else {
+                throw unsupportedDistribution(record)
+            }
+            return .stock
+        case "custom":
+            guard record.source == "stephenlclarke/container" else {
+                throw unsupportedDistribution(record)
+            }
+            return .containerCompose
+        default:
+            throw unsupportedDistribution(record)
+        }
+    }
+
+    private static func unsupportedDistribution(
+        _ record: AppleVersionRecord
+    ) -> DevContainerError {
+        let identity = [record.distribution, record.source]
+            .compactMap(\.self)
+            .joined(separator: "/")
+        return DevContainerError(
+            .providerProtocolMismatch,
+            message: "unsupported Container distribution \(identity.isEmpty ? "unspecified" : identity); expected stock apple/container or stephenlclarke/container"
+        )
     }
 
     private func canUseDirectContainerInventory(
@@ -309,13 +342,18 @@ public extension AppleContainerRuntime {
             return directContainerInventorySupported
         }
         let record = try await appleVersionRecord(context: context)
-        let supported = Self.supportsDirectContainerInventory(record)
+        let supported = try Self.backendProvider(record) == .stock
         directContainerInventorySupported = supported
         return supported
     }
 
     /// Releases all host-side compatibility resources owned by this adapter.
     func shutdown() async {
+        for task in automaticRemovalTasks.values {
+            task.cancel()
+        }
+        automaticRemovalTasks.removeAll()
+        automaticRemovalRegistrations.removeAll()
         portForwardingShuttingDown = true
         await eventPollerState?.shutdown()
         let forwardingObservers = Array(portForwardingObservationTasks.values)
@@ -569,10 +607,12 @@ public extension AppleContainerRuntime {
         Task {
             if let persisted = try await store.containerMetadata(
                 id: snapshot.runtimeID.rawValue
-            ), Self.sameContainerIncarnation(
-                metadataCreatedAt: persisted.createdAt,
-                observedCreatedAt: snapshot.createdAt
-            ) {
+            ),
+                Self.sameContainerIncarnation(
+                    metadataCreatedAt: persisted.createdAt,
+                    observedCreatedAt: snapshot.createdAt
+                )
+            {
                 return persisted
             }
             let candidate = RuntimeContainerMetadata(
@@ -584,12 +624,15 @@ public extension AppleContainerRuntime {
                 startedAt: snapshot.startedAt
             )
             try await store.recordContainerMetadata(candidate)
-            guard let persisted = try await store.containerMetadata(
-                id: snapshot.runtimeID.rawValue
-            ), Self.sameContainerIncarnation(
-                metadataCreatedAt: persisted.createdAt,
-                observedCreatedAt: snapshot.createdAt
-            ) else {
+            guard
+                let persisted = try await store.containerMetadata(
+                    id: snapshot.runtimeID.rawValue
+                ),
+                Self.sameContainerIncarnation(
+                    metadataCreatedAt: persisted.createdAt,
+                    observedCreatedAt: snapshot.createdAt
+                )
+            else {
                 throw DevContainerError(
                     .stateCorruption,
                     message: "container identity adoption was not durable"
@@ -1048,6 +1091,62 @@ public extension AppleContainerRuntime {
         }
     }
 
+    func statContainerPath(
+        id: String,
+        path: String,
+        context: RuntimeRequestContext
+    ) async throws -> ArchivePathStat {
+        let mutation = beginContainerLifecycleMutation(id: id)
+        var mutationIdentifiers: Set<String> = [id]
+        defer {
+            finishContainerLifecycleMutation(
+                identifiers: mutationIdentifiers,
+                registration: mutation
+            )
+        }
+        let snapshot = try await inspectContainer(id: id, context: context)
+        let resolved = snapshot.runtimeID.rawValue
+        mutationIdentifiers.formUnion([
+            resolved,
+            snapshot.dockerID.rawValue,
+            snapshot.spec.name
+        ])
+        includeContainerLifecycleMutation(
+            identifiers: mutationIdentifiers,
+            registration: mutation
+        )
+        return try await withContainerRunningForArchiveTransfer(
+            snapshot: snapshot,
+            context: context
+        ) {
+            let result = try await command([
+                "exec",
+                resolved,
+                "sh",
+                "-c",
+                "command -v stat >/dev/null 2>&1 || exit 45; "
+                    + "mode=$(stat -c %f -- \"$1\") || exit 44; "
+                    + "size=$(stat -c %s -- \"$1\") || exit 44; "
+                    + "modified=$(stat -c %Y -- \"$1\") || exit 44; "
+                    + "printf '%s\\n%s\\n%s\\n' \"$mode\" \"$size\" \"$modified\"; "
+                    + "if [ -L \"$1\" ]; then readlink -- \"$1\"; fi",
+                "devcontainer-stat",
+                path
+            ], maximumStandardOutputBytes: 64 * 1024)
+            if result.exitCode == 44 {
+                throw DevContainerError(
+                    .notFound,
+                    message: "container path was not found: \(path)"
+                )
+            }
+            try requireSuccess(result, operation: "container path stat")
+            return try Self.containerPathStat(
+                output: result.standardOutput,
+                requestedName: Self.archiveTransferNames(for: path).requested
+            )
+        }
+    }
+
     // swiftlint:disable:next function_body_length
     func copyArchiveFromContainer(
         id: String,
@@ -1079,8 +1178,9 @@ public extension AppleContainerRuntime {
         ) {
             let temporary = try TemporaryDirectory(base: transferRoot)
             defer { temporary.remove() }
-            let requestedName = URL(fileURLWithPath: path).lastPathComponent
-            let archiveName = requestedName.isEmpty ? "root" : requestedName
+            let archiveNames = Self.archiveTransferNames(for: path)
+            let requestedName = archiveNames.requested
+            let archiveName = archiveNames.staging
             let copied = temporary.url.appendingPathComponent(archiveName)
             if useDirectContainerAPI {
                 do {
@@ -1104,15 +1204,22 @@ public extension AppleContainerRuntime {
             }
             let stat = try Self.archiveStat(
                 url: copied,
-                requestedName: requestedName.isEmpty ? "/" : requestedName
+                requestedName: requestedName
             )
+            let archiveFile = try RuntimeArchiveFile(
+                baseDirectory: Self.transferDirectory
+            )
+            let archiveWriter = try archiveFile.makeWritingHandle()
             let tarResult = try await AppleCommandRunner.run(
                 executable: URL(fileURLWithPath: "/usr/bin/tar"),
-                arguments: ["-cf", "-", "-C", temporary.url.path, archiveName],
-                environment: environment
+                arguments: ["-cf", "-", "-C", temporary.url.path, "--", archiveName],
+                environment: environment,
+                options: AppleCommandRunner.Options(
+                    standardOutputFile: archiveWriter
+                )
             )
             try requireSuccess(tarResult, operation: "archive creation")
-            return RuntimeArchive(data: tarResult.standardOutput, stat: stat)
+            return RuntimeArchive(file: archiveFile, stat: stat)
         }
     }
 
@@ -1162,7 +1269,7 @@ public extension AppleContainerRuntime {
                 // service's restrictive umask. The staging root stays 0700.
                 arguments: ["-xpf", "-", "-C", contents.url.path],
                 environment: environment,
-                input: extractionInput
+                options: AppleCommandRunner.Options(input: extractionInput)
             )
             try requireSuccess(extractResult, operation: "archive extraction")
             let staging = "/tmp/.devcontainer-copy-\(UUID().uuidString.lowercased())"
@@ -1331,6 +1438,17 @@ public extension AppleContainerRuntime {
         try await resolvedImage(reference: reference, context: context).snapshot
     }
 
+    func inspectImage(
+        reference: String,
+        platform: String?,
+        context: RuntimeRequestContext
+    ) async throws -> ImageSnapshot {
+        guard let platform, !platform.isEmpty else {
+            return try await inspectImage(reference: reference, context: context)
+        }
+        return try await resolvedImage(reference: reference, requestedPlatform: platform, context: context).snapshot
+    }
+
     func pullImage(
         reference: String,
         context _: RuntimeRequestContext
@@ -1386,24 +1504,41 @@ public extension AppleContainerRuntime {
         let contextRoot = temporary.url.resolvingSymlinksInPath().standardizedFileURL
         let extractResult = try await AppleCommandRunner.run(
             executable: URL(fileURLWithPath: "/usr/bin/tar"),
-            arguments: ["-xf", "-", "-C", contextRoot.path],
+            arguments: ["--no-xattrs", "-xf", "-", "-C", contextRoot.path],
             environment: environment,
-            input: extractionInput
+            options: AppleCommandRunner.Options(input: extractionInput)
         )
         try requireSuccess(extractResult, operation: "build context extraction")
         let dockerfile = try buildDockerfile(
             request.dockerfile,
             contextRoot: contextRoot
         )
-        defer { temporary.remove() }
+        let buildInput = try await nativeBuildInput(
+            dockerfile: dockerfile,
+            contextRoot: contextRoot
+        )
+        defer {
+            buildInput.temporary?.remove()
+            temporary.remove()
+        }
+        let arguments = Self.nativeBuildArguments(
+            request: request,
+            input: buildInput,
+            dnsArguments: Self.hostBuildDNSArguments()
+        )
+        let result = try await command(arguments)
+        return imageBuildResultStream(result)
+    }
+
+    private static func nativeBuildArguments(
+        request: ImageBuildRequest,
+        input: NativeBuildInput,
+        dnsArguments: [String]
+    ) -> [String] {
         var arguments = [
-            "build",
-            "--file",
-            dockerfile.path,
-            "--progress",
-            "plain"
+            "build", "--file", input.dockerfile.path, "--progress", "plain"
         ]
-        arguments += Self.hostBuildDNSArguments()
+        arguments += dnsArguments
         for tag in request.tags {
             arguments += ["--tag", tag]
         }
@@ -1416,9 +1551,17 @@ public extension AppleContainerRuntime {
         for (key, value) in request.labels.sorted(by: { $0.key < $1.key }) {
             arguments += ["--label", "\(key)=\(value)"]
         }
-        arguments.append(contextRoot.path)
-        let result = try await command(arguments)
-        return imageBuildResultStream(result)
+        if request.noCache {
+            arguments.append("--no-cache")
+        }
+        if request.pull {
+            arguments.append("--pull")
+        }
+        if let platform = request.platform {
+            arguments += ["--platform", platform]
+        }
+        arguments.append(input.contextRoot.path)
+        return arguments
     }
 
     private func imageBuildResultStream(
@@ -1482,6 +1625,55 @@ public extension AppleContainerRuntime {
         }
         var ipv6 = in6_addr()
         return address.withCString { inet_pton(AF_INET6, $0, &ipv6) } == 1
+    }
+
+    private func nativeBuildInput(
+        dockerfile: URL,
+        contextRoot: URL
+    ) async throws -> NativeBuildInput {
+        guard try isFeatureContentStagingDockerfile(dockerfile) else {
+            return NativeBuildInput(
+                contextRoot: contextRoot,
+                dockerfile: dockerfile,
+                temporary: nil
+            )
+        }
+        let prepared = try TemporaryDirectory()
+        let archive = prepared.url.appendingPathComponent("context.tar")
+        let archiveResult = try await AppleCommandRunner.run(
+            executable: URL(fileURLWithPath: "/usr/bin/tar"),
+            arguments: ["--no-xattrs", "-cf", archive.path, "-C", contextRoot.path, "."],
+            environment: environment
+        )
+        try requireSuccess(
+            archiveResult,
+            operation: "Feature content archive creation"
+        )
+        let preparedDockerfile = prepared.url.appendingPathComponent("Dockerfile")
+        try Data(
+            "FROM scratch\nADD context.tar /tmp/build-features/\n".utf8
+        ).write(to: preparedDockerfile, options: .atomic)
+        return NativeBuildInput(
+            contextRoot: prepared.url,
+            dockerfile: preparedDockerfile,
+            temporary: prepared
+        )
+    }
+
+    private func isFeatureContentStagingDockerfile(_ dockerfile: URL) throws -> Bool {
+        let contents = try String(contentsOf: dockerfile, encoding: .utf8)
+        let instructions =
+            contents
+                .split(whereSeparator: \.isNewline)
+                .map {
+                    $0.split(whereSeparator: \.isWhitespace)
+                        .joined(separator: " ")
+                }
+                .filter { !$0.isEmpty }
+        return instructions == [
+            "FROM scratch",
+            "COPY . /tmp/build-features/"
+        ]
     }
 
     private func buildDockerfile(
@@ -1671,9 +1863,11 @@ public extension AppleContainerRuntime {
             try context.checkActive()
             let networks = try await networkClient.list()
             try context.checkActive()
-            guard let network = networks.first(where: {
-                $0.id == id || $0.spec.name == id
-            }) else {
+            guard
+                let network = networks.first(where: {
+                    $0.id == id || $0.spec.name == id
+                })
+            else {
                 throw DevContainerError(
                     .notFound,
                     message: "network \(id) was not found"

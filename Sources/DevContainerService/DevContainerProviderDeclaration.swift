@@ -30,13 +30,15 @@ extension DevContainerServiceCommand {
         let handoffCapabilities = try handoffIdentifiers.map {
             try ContainerEngineProviderCapability(identifier: $0, status: .native)
         }
-        // The service always constructs the direct Apple runtime, whose barrier
-        // and native quiescence probe own this control protocol in both profiles.
-        let recoveryCapability = try ContainerEngineProviderCapability(
-            identifier: ContainerEngineGatewayResponder.recoveryCapabilityIdentifier,
-            version: ContainerEngineGatewayResponder.recoveryCapabilityVersion,
-            status: .native
-        )
+        var controlCapabilities: [ContainerEngineProviderCapability] = []
+        // Only the stock Engine API pin has the authenticated recovery route.
+        #if !DEVCONTAINER_ENHANCED_RUNTIME
+            controlCapabilities.append(try ContainerEngineProviderCapability(
+                identifier: ContainerEngineGatewayResponder.recoveryCapabilityIdentifier,
+                version: ContainerEngineGatewayResponder.recoveryCapabilityVersion,
+                status: .native
+            ))
+        #endif
         return try ContainerEngineProviderDeclaration(
             profile: profile,
             kind: .devcontainerStock,
@@ -57,7 +59,7 @@ extension DevContainerServiceCommand {
                 return try ContainerEngineProviderCapability(
                     identifier: "engine.\(capability.rawValue)", status: sharedStatus
                 )
-            } + routeCapabilities + handoffCapabilities + [recoveryCapability]
+            } + routeCapabilities + handoffCapabilities + controlCapabilities
         )
     }
 

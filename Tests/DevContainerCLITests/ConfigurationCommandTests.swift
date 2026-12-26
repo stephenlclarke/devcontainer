@@ -10,10 +10,9 @@ import Foundation
 import Testing
 
 struct ConfigurationCommandTests {
-    @Test(arguments: [BackendProvider.stock, .containerCompose], [ComposeProviderKind.docker, .containerCompose])
-    func `configure persists independent backend and frontend choices`(
-        backend: BackendProvider, frontend: ComposeProviderKind
-    ) throws {
+    @Test(arguments: [BackendProvider.stock, .containerCompose])
+    func `configure persists the selected backend and native Compose provider`(backend: BackendProvider) throws {
+        let frontend = ComposeProviderKind.containerCompose
         let fixture = try ConfigurationFixture()
         let command = try ConfigureCommand.parse([
             "--config", fixture.configuration.path,
@@ -62,7 +61,7 @@ struct ConfigurationCommandTests {
         let command = try ConfigureCommand.parse(["--config", fixture.configuration.path])
         try command.run()
         #expect(try fixture.load().strictCompatibility)
-        #expect(try fixture.load().composeProvider == .docker)
+        #expect(try fixture.load().composeProvider == .containerCompose)
     }
 
     @Test
@@ -83,7 +82,7 @@ struct ConfigurationCommandTests {
         try DevContainerConfigurationStore.save(
             DevContainerConfiguration(
                 backend: .stock,
-                composeProvider: .docker,
+                composeProvider: .containerCompose,
                 socket: fixture.socket.path
             ),
             to: fixture.configuration
@@ -94,7 +93,7 @@ struct ConfigurationCommandTests {
         try command.run()
         let configured = try fixture.load()
         #expect(configured.backend == .containerCompose)
-        #expect(configured.composeProvider == .docker)
+        #expect(configured.composeProvider == .containerCompose)
     }
 
     @Test(arguments: ["--backend", "--compose-provider"])
@@ -158,7 +157,7 @@ private final class ConfigurationFixture {
     }
 
     var runtime: URL {
-        root.appendingPathComponent("missing-runtime")
+        root.appendingPathComponent("container")
     }
 
     let project = ProjectKey(rawValue: "configuration-command-fixture")

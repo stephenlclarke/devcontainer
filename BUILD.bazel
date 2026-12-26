@@ -248,7 +248,7 @@ swift_library(
 
 swift_binary(
     name = "devcontainer-docker",
-    srcs = glob(["Sources/DevContainerDockerCLI/*.swift"]),
+    srcs = glob(["Sources/DevContainerDockerCommand/*.swift"]),
     copts = ["-parse-as-library"],
     deps = [":DevContainerDockerClient", ":DevContainerCore", ":DevContainerModel"],
 )

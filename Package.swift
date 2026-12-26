@@ -18,9 +18,10 @@
 import Foundation
 import PackageDescription
 
-let runtimeProfile = ProcessInfo.processInfo.environment[
-    "DEVCONTAINER_RUNTIME_PROFILE"
-] ?? "enhanced"
+let runtimeProfile =
+    ProcessInfo.processInfo.environment[
+        "DEVCONTAINER_RUNTIME_PROFILE"
+    ] ?? "enhanced"
 let enhancedRuntime: Bool = {
     switch runtimeProfile {
     case "enhanced":
@@ -95,13 +96,14 @@ let package = Package(
         .library(name: "DevContainerState", targets: ["DevContainerState"]),
         .library(name: "DevContainerCore", targets: ["DevContainerCore"]),
         .library(name: "DevContainerDockerAPI", targets: ["DevContainerDockerAPI"]),
+        .library(name: "DevContainerDockerCLI", targets: ["DevContainerDockerCLI"]),
         .library(name: "DevContainerAppleRuntime", targets: ["DevContainerAppleRuntime"]),
         .library(name: "DevContainerComposeProvider", targets: ["DevContainerComposeProvider"]),
         .library(name: "DevContainerTestSupport", targets: ["DevContainerTestSupport"]),
         .executable(name: "devcontainer", targets: ["DevContainerCLI"]),
         .executable(name: "devcontainer-engine", targets: ["DevContainerService"]),
-        .executable(name: "devcontainer-compose", targets: ["DevContainerComposeCLI"]),
-        .executable(name: "devcontainer-docker", targets: ["DevContainerDockerCLI"])
+        .executable(name: "devcontainer-docker", targets: ["DevContainerDockerCommand"]),
+        .executable(name: "devcontainer-compose", targets: ["DevContainerComposeCLI"])
     ],
     dependencies: [
         dependency(
@@ -148,10 +150,6 @@ let package = Package(
                 .product(name: "ContainerEngineWire", package: "container-engine-api"),
                 .product(name: "ContainerUnixHTTPClient", package: "container-engine-api")
             ]
-        ),
-        .executableTarget(
-            name: "DevContainerDockerCLI",
-            dependencies: ["DevContainerDockerClient", "DevContainerCore", "DevContainerModel"]
         ),
         .testTarget(
             name: "DevContainerDockerClientTests",
@@ -212,6 +210,14 @@ let package = Package(
                 .product(name: "ContainerEngineWire", package: "container-engine-api"),
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOHTTP1", package: "swift-nio")
+            ]
+        ),
+        .target(
+            name: "DevContainerDockerCLI",
+            dependencies: [
+                "DevContainerCore",
+                "DevContainerModel",
+                "DevContainerProcess"
             ]
         ),
         .target(
@@ -282,6 +288,10 @@ let package = Package(
             ]
         ),
         .executableTarget(
+            name: "DevContainerDockerCommand",
+            dependencies: ["DevContainerDockerCLI", "DevContainerDockerClient", "DevContainerCore", "DevContainerModel"]
+        ),
+        .executableTarget(
             name: "DevContainerComposeCLI",
             dependencies: [
                 "DevContainerComposeProvider",
@@ -344,6 +354,17 @@ let package = Package(
                 "DevContainerRuntimeSPI",
                 "DevContainerState",
                 "DevContainerTestSupport"
+            ]
+        ),
+        .testTarget(
+            name: "DevContainerDockerCLITests",
+            dependencies: [
+                "DevContainerDockerAPI",
+                "DevContainerDockerCLI",
+                "DevContainerProcess",
+                "DevContainerTestSupport",
+                .product(name: "ContainerUnixHTTPServer", package: "container-engine-api"),
+                .product(name: "Logging", package: "swift-log")
             ]
         ),
         .testTarget(

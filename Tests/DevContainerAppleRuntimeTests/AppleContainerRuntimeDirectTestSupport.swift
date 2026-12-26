@@ -212,6 +212,11 @@ actor FakeContainerFileClient: AppleContainerFileClient {
     private var holdDownload = false
     private var heldDownload: CheckedContinuation<Void, Never>?
     private var downloadObserver: CheckedContinuation<Void, Never>?
+    private var copyOutFailuresRemaining: Int
+
+    init(copyOutFailuresRemaining: Int = 0) {
+        self.copyOutFailuresRemaining = copyOutFailuresRemaining
+    }
 
     func holdNextDownload() {
         holdDownload = true
@@ -248,6 +253,10 @@ actor FakeContainerFileClient: AppleContainerFileClient {
         destination: String
     ) async throws {
         copyOutCalls += 1
+        if copyOutFailuresRemaining > 0 {
+            copyOutFailuresRemaining -= 1
+            throw ContainerizationError(.notFound, message: "copy: path not found '/etc/hosts'")
+        }
         if holdDownload {
             holdDownload = false
             await withCheckedContinuation {

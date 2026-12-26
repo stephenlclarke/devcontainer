@@ -405,6 +405,34 @@ struct AppleContainerRuntimeLoggingHandoffTests {
 
         #expect(!requestSucceeded)
     }
+
+    @Test
+    func `live record client forwards read-only missing-container calls`() async {
+        let client = LiveAppleContainerLoggingRecordClient(
+            client: ContainerClient(),
+            responseTimeout: .milliseconds(100)
+        )
+        let missingID = "devcontainer-logging-handoff-\(UUID().uuidString)"
+        var recordsSucceeded = false
+        var streamSucceeded = false
+
+        do {
+            _ = try await client.loggingRecords(id: missingID)
+            recordsSucceeded = true
+        } catch {
+            // A missing container or unavailable local API server is the
+            // expected read-only failure result for this unique fixture ID.
+        }
+        do {
+            _ = try await client.loggingRecordStream(id: missingID)
+            streamSucceeded = true
+        } catch {
+            // See the record retrieval assertion above.
+        }
+
+        #expect(!recordsSucceeded)
+        #expect(!streamSucceeded)
+    }
 }
 
 private actor HandoffClient:
@@ -488,8 +516,14 @@ private final class HandoffRuntimeFixture {
             at: root,
             withIntermediateDirectories: true
         )
+        let executable = root.appendingPathComponent("container")
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: executable)
+        try FileManager.default.setAttributes(
+            [.posixPermissions: 0o700],
+            ofItemAtPath: executable.path
+        )
         runtime = try AppleContainerRuntime(
-            executable: URL(fileURLWithPath: "/usr/bin/true"),
+            executable: executable,
             environment: [:],
             useDirectProcessAPI: false,
             useDirectContainerAPI: false,

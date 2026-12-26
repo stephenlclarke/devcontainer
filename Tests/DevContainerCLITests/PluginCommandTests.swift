@@ -194,6 +194,11 @@ struct PluginCommandTests {
                 from: Data("not-json".utf8)
             )
         }
+        #expect(throws: DevContainerError.self) {
+            try ContainerInstallRootResolver.resolve(
+                container: URL(fileURLWithPath: "/usr/local/bin/docker")
+            )
+        }
     }
 
     @Test

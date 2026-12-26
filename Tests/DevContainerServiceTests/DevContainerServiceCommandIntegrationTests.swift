@@ -18,6 +18,7 @@ import ContainerEngineProviderSession
 import ContainerEngineRuntimeSPI
 import ContainerEngineWire
 import Darwin
+import DevContainerModel
 @testable import DevContainerService
 import DevContainerTestStorage
 import Foundation
@@ -25,6 +26,28 @@ import Testing
 
 @Suite(.serialized)
 struct ServiceCommandIntegrationTests {
+    @Test
+    func `engine help identifies the Apple adapter without implying a Docker service`() {
+        #expect(
+            DevContainerServiceCommand.configuration.abstract
+                == "Dev Containers Engine API adapter for Apple container"
+        )
+    }
+
+    @Test
+    func `engine rejects a runtime from the wrong provider lane`() throws {
+        #expect(throws: DevContainerError.self) {
+            try DevContainerServiceCommand.requireMatchingProvider(
+                selected: .stock,
+                observed: .containerCompose
+            )
+        }
+        try DevContainerServiceCommand.requireMatchingProvider(
+            selected: .stock,
+            observed: .stock
+        )
+    }
+
     @Test(arguments: [false, true])
     func `engine executable starts serves and terminates cleanly`(rejectRecovery: Bool) async throws {
         try requireHostIntegrationOptIn()
@@ -48,7 +71,7 @@ struct ServiceCommandIntegrationTests {
             [.posixPermissions: 0o700],
             ofItemAtPath: container.path
         )
-        let socket = root.appendingPathComponent("docker.sock").path
+        let socket = root.appendingPathComponent("engine.sock").path
         let state = root.appendingPathComponent("state.sqlite").path
         let executable = try engineExecutable()
         let log = root.appendingPathComponent("engine.log")
@@ -62,7 +85,9 @@ struct ServiceCommandIntegrationTests {
             "--state",
             state,
             "--container",
-            container.path
+            container.path,
+            "--provider",
+            "container-compose"
         ]
         process.environment = try engineEnvironment(executable: executable)
         process.environment?["HOME"] = root.path
@@ -113,7 +138,9 @@ struct ServiceCommandIntegrationTests {
             "--state",
             state,
             "--container",
-            container.path
+            container.path,
+            "--provider",
+            "container-compose"
         ]
         process.environment = try engineEnvironment(executable: executable)
         process.environment?["HOME"] = root.path
@@ -483,7 +510,7 @@ private let fakeContainerCLI = """
 #!/bin/sh
 set -eu
 if [ "$*" = "system version --format json" ]; then
-  printf '%s\\n' '[{"appName":"container","version":"1.1.0","commit":"fixture","distribution":"fixture"}]'
+  printf '%s\\n' '[{"appName":"container","version":"1.1.0","commit":"fixture","distribution":"custom","source":"stephenlclarke/container"}]'
   exit 0
 fi
 if [ "$*" = "list --all --format json" ]; then
@@ -493,6 +520,7 @@ fi
 printf 'unexpected fake container invocation: %s\\n' "$*" >&2
 exit 64
 """
+// swiftlint:enable line_length
 
 private struct ServiceIntegrationError: Error {
     let message: String

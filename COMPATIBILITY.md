@@ -55,18 +55,20 @@ C02 health-policy projection is an unreleased candidate. It requires a matching 
 The unreleased Bazel candidate frontend supports `rm -f/--force` for one complete 64-character hexadecimal or native UUID container ID through the selected private Engine socket. Names, short IDs, multiple targets and volume-removal flags are deliberately rejected. Component, executable/socket and stock live D07 rebuild/cleanup tests pass (`d3a775e0-6b1f-4bc5-ad82-18d86a911e32`); enhanced qualification remains blocked. This narrow command does not claim full Docker CLI compatibility or change the stable baseline below.
 
 > [!IMPORTANT]
-> Version 1.0.1 remains the latest immutable stable compatibility baseline. In
-> its exact tag run, real Docker, stock Apple `container` 1.1.0, and the
-> separate `container-compose` 0.10.1 provider passed all 18 CLI fixtures and
-> the real VS Code end-to-end fixture with zero normalized semantic
-> differences. The largest CLI ratios were 2.876x for stock Apple and 4.509x
-> for `container-compose`; the corresponding VS Code ratios were 1.232x and
-> 1.311x. The release fingerprints below remain the only certified runtime
-> matrix. Current source dependency profiles are recorded separately and do
-> not retroactively change the 1.0.1 tag evidence. Repeated-run statistics are
-> in [PERFORMANCE.md](PERFORMANCE.md).
+> Version 1.0.2 is the current source candidate, not an immutable stable
+> compatibility baseline. The latest published stable release remains 1.0.1.
+> The candidate must pass its release-bound real Docker, stock Apple
+> `container` 1.4.1, separate `container-compose` 0.15.1, and real VS Code
+> gates before this section may state a 1.0.2 release result. Historical
+> measurements and the required new-run protocol are in
+> [PERFORMANCE.md](PERFORMANCE.md).
 
-The project's north-star goal is 100% behavioural parity with Docker-based Development Containers and comparable or better performance. This document remains the narrower current compatibility contract; [`PARITY-ROADMAP.md`](PARITY-ROADMAP.md) defines the work and evidence required to reach the north star.
+The project's north-star goal is 100% behavioural parity across the audited,
+Docker-independent Development Containers surface and comparable or better
+performance than the Docker oracle. Host-daemon and daemon-socket-dependent
+configurations are intentionally excluded. This document remains the narrower
+current compatibility contract; [`PARITY-ROADMAP.md`](PARITY-ROADMAP.md)
+defines the work and evidence required to reach the north star.
 
 This document is the support and claim ledger for `devcontainer`. A stable
 release may claim only the exact combinations and behaviors that have passed
@@ -102,8 +104,8 @@ audit also uses `delegated`, `partial`, and `unverified`; see
 | Lane | Runtime and Compose path | Installation boundary | Status |
 | --- | --- | --- | --- |
 | `docker` | Official `@devcontainers/cli` and Docker Compose against a real Docker Engine | Independent behavioral oracle | `supported` |
-| `apple-stock` | Official `@devcontainers/cli` and upstream Docker Compose against this project's Docker Engine bridge, then an unmodified tagged `apple/container` runtime | Required runtime lane; no Stephen fork or `container-compose` package dependency | `supported` |
-| `container-compose` | The same Docker inspection, exec, copy, attach, and event bridge, with Stephen Clarke's `container compose` selected for Compose planning and lifecycle | Optional external executable; separately installed and provenance-checked; not supplied by Apple | `supported` |
+| `apple-stock` | Official `@devcontainers/cli` through this project's adapters, native `container-compose`, then an unmodified tagged `apple/container` runtime | Required runtime lane; no Stephen Container fork and no Docker software dependency | `supported` |
+| `container-compose` | The same inspection, exec, copy, attach, and event bridge, with the exact native Compose provider selected for planning and lifecycle | Stock-profile provider is bundled; an enhanced external provider is optional, explicit, and separately provenance-checked; neither is supplied by Apple | `supported` |
 
 The stock lane must remain fully functional when `container compose` is not
 installed. The optional provider is nevertheless a first-class release lane:
@@ -111,12 +113,14 @@ all Compose-backed Dev Container fixtures must pass through both
 `apple-stock` and `container-compose` before a stable release.
 
 `container-compose` is not a Swift package dependency of the runtime-neutral
-core, is not copied into this product, and is not a service startup
-prerequisite. Its adapter discovers and launches an explicitly configured
-executable using argv-based process creation. It must not import `ComposeCore`
-or another implementation module.
+core. Packaging builds its exact stock profile as a private process-isolated
+artifact, records its provenance and SBOM entry, and launches it with argv-based
+process creation. Its payload also contains the exact provider SwiftPM and
+vendored Go inventories, full third-party legal texts, and a provider SPDX
+document. An external enhanced build requires an explicit override. The
+core must not import `ComposeCore` or another implementation module.
 
-## Pinned 1.0.1 release provenance
+## Pinned candidate provenance
 
 Current development source separates Compose frontend choice from runtime ownership and rejects missing frontend executables before claiming state. Component tests cover both frontend choices with both runtime backends and reject cross-runtime claim migration. These tests do not certify additional frontend/runtime combinations; the immutable 1.0.1 matrix below remains the release claim.
 
@@ -185,9 +189,8 @@ only when its exact clients, runtimes, host, and fixture evidence are updated
 and the complete release gate succeeds.
 
 Moving branch heads are never stable compatibility claims and are not inputs
-to the 1.0.1 release matrix. The machine-readable manifest stored at a release
-tag is authoritative for that release; the working manifest is authoritative
-only for the next candidate gate that consumes it.
+to this release matrix. The machine-readable identities in
+[`Tests/Parity/manifest.json`](Tests/Parity/manifest.json) are authoritative.
 
 The Apple adapter must take `containerization` from the selected
 `apple/container` release resolution. Depending on a second independently
@@ -213,11 +216,11 @@ The service advertises the bounded API envelope:
 
 - minimum implemented version: `1.44`;
 - maximum implemented version: `1.53`;
-- pinned oracle version: `1.54`, from Docker Engine `29.5.2`;
+- pinned oracle version: `1.53`, from Docker Engine `29.2.1`;
 - versions above `1.53`: out of scope until separately pinned and tested;
 - versions below `1.44`: out of scope for the initial release.
 
-Version 1.0.1 advertises the contiguous, tested subset `1.44...1.53`.
+Version 1.0.2 advertises the contiguous, tested subset `1.44...1.53`.
 Unversioned routes and every advertised version prefix must negotiate and
 return Docker-compatible status codes, JSON fields, headers, event ordering,
 and stream framing. Advertising a version means every endpoint needed by the
@@ -246,9 +249,9 @@ and its remediation priority are recorded in [CONFORMANCE.md](CONFORMANCE.md).
 Buildx is reported only after its session and stream behavior passes the
 Feature and build-context fixtures.
 
-### Stock Apple 1.1.0 create-time boundary
+### Stock Apple 1.4.1 create-time boundary
 
-The unmodified Apple 1.1.0 `container create` command does not expose `--hostname`, `--security-opt`, or `--privileged`. Its public `ContainerConfiguration` also has no hostname or security-option transport field. The stock adapter therefore:
+The unmodified Apple 1.4.1 `container create` command does not expose `--hostname`, `--security-opt`, or `--privileged`. Its public `ContainerConfiguration` also has no hostname or security-option transport field. The stock adapter therefore:
 
 - accepts the normal Dev Containers path where Docker sends an empty hostname and no security options;
 - treats `seccomp=unconfined` as the already-native state because Apple containers do not install Docker’s default seccomp profile;
@@ -258,7 +261,7 @@ The unmodified Apple 1.1.0 `container create` command does not expose `--hostnam
 
 The complete implementation design for these and every other current `501` capability path is in [`UNSUPPORTED-CAPABILITIES.md`](UNSUPPORTED-CAPABILITIES.md). It identifies which gaps can use an existing tagged Apple API, which require a new upstream runtime primitive, and the Docker/stock/provider evidence required before the compatibility claim expands.
 
-The separately fingerprinted enhanced runtime used by the optional Compose lane exposes native `--hostname`, `--security-opt`, and `--privileged` flags. The adapter probes the selected executable’s actual `create --help` surface and uses those flags only when advertised. These enhanced semantics are not attributed to stock Apple. The exact stock boundary follows Apple’s pinned [`Flags.Management`](https://github.com/apple/container/blob/1.1.0/Sources/Services/ContainerAPIService/Client/Flags.swift) and [`ContainerConfiguration`](https://github.com/apple/container/blob/1.1.0/Sources/ContainerResource/Container/ContainerConfiguration.swift) sources.
+The separately fingerprinted enhanced runtime used by the optional Compose lane exposes native `--hostname`, `--security-opt`, and `--privileged` flags. The adapter probes the selected executable’s actual `create --help` surface and uses those flags only when advertised. These enhanced semantics are not attributed to stock Apple. The exact stock boundary follows Apple’s pinned [`Flags.Management`](https://github.com/apple/container/blob/1.4.1/Sources/Services/ContainerAPIService/Client/Flags.swift) and [`ContainerConfiguration`](https://github.com/apple/container/blob/1.4.1/Sources/ContainerResource/Container/ContainerConfiguration.swift) sources.
 
 ## Certified fixture ledger
 
@@ -297,7 +300,7 @@ every required release-bound parity and release gate has passed.
 ## Standards claim
 
 The fixture ledger is not a full Development Containers Specification claim.
-Version 1.0.1 has confirmed gaps in arbitrary `runArgs`, GPU requests, exact
+Version 1.0.2 has confirmed gaps in arbitrary `runArgs`, GPU requests, exact
 Docker privileged behavior, stock security options and hostname, advanced
 mount fields, image-anonymous volume semantics, and post-create network
 changes. It also has properties delegated to the official CLI or VS Code that
@@ -311,7 +314,7 @@ The `docker` lane is the behavioral oracle. For a fixture to pass,
 `apple-stock` and `container-compose` must have zero semantic differences from the
 oracle within the claimed surface.
 
-Each lane records monotonic fixture wall time in its JSON and JUnit evidence. The aggregate matrix reports candidate/Docker ratios for each matching fixture. Comparable or better performance (`<=1.00x` Docker) is the objective. A completed result above `2.50x` Docker requires further investigation but does not, by itself, alter functional parity. A timeout, other non-completion, or missing or invalid timing evidence fails the gate and is never retried or normalized away. The complete performance objective and investigation policy are in [`PARITY-ROADMAP.md`](PARITY-ROADMAP.md).
+Each lane records monotonic fixture wall time in its JSON and JUnit evidence. The aggregate matrix reports stock-Apple/Docker, enhanced-provider/Docker, and enhanced-provider/stock-Apple ratios for each matching fixture. Comparable or better performance (`<=1.00x` the matching comparator) is the objective. A completed result above `2.50x` its comparator requires further investigation but does not, by itself, alter functional parity. A result at or above `10.00x` its matching comparator, a timeout, other non-completion, or missing or invalid timing evidence fails the gate and is never retried or normalized away. The complete performance objective and investigation policy are in [`PARITY-ROADMAP.md`](PARITY-ROADMAP.md).
 
 The Docker oracle's Buildx layer cache is now scoped to one qualification campaign through a fresh, pinned `docker-container` builder. Builds within that campaign retain normal caching; the harness never prunes the shared daemon cache. The D05 failure from the earlier campaign compared cached Docker Feature installers with uncached native installers and remains a failed timing result. D06's local-image versus native-pull difference is separate and remains visible in raw timings.
 
@@ -372,7 +375,7 @@ preserved. Running containers, active execs, starts, and concurrent lifecycle
 mutations reject the export. The stock poller cannot prove historical events,
 so the handoff reports no event history instead of manufacturing it.
 
-The optional `container-compose` provider's compatibility labels happen to use
+The native `container-compose` provider's compatibility labels happen to use
 the `com.apple.container.compose.*` namespace; they do not identify an
 Apple-authored Compose product. They are projected to the
 `com.docker.compose.*` labels consumed by Dev Containers. Docker label filters

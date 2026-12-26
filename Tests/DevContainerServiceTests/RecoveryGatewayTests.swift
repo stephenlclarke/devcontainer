@@ -1,5 +1,6 @@
 // Copyright 2026 devcontainer project authors. SPDX-License-Identifier: Apache-2.0
 
+#if !DEVCONTAINER_ENHANCED_RUNTIME
 import ContainerEngineGateway
 import ContainerEngineProviderSession
 import ContainerEngineRuntimeSPI
@@ -152,3 +153,4 @@ struct RecoveryGatewayTests {
         #expect(uncertain.status == 409)
     }
 }
+#endif

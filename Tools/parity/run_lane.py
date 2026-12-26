@@ -227,25 +227,6 @@ def parity_harness_sha256(repository: Path) -> str:
     return digest.hexdigest()
 
 
-def resolver_nameservers(configuration: str) -> list[str]:
-    """Return unique, valid nameservers from a resolver configuration."""
-
-    nameservers: list[str] = []
-    for line in configuration.splitlines():
-        fields = line.split()
-        if len(fields) < 2 or fields[0] != "nameserver":
-            continue
-        candidate = fields[1]
-        address = candidate.split("%", maxsplit=1)[0]
-        try:
-            ipaddress.ip_address(address)
-        except ValueError:
-            continue
-        if candidate not in nameservers:
-            nameservers.append(candidate)
-    return nameservers
-
-
 class LaneRunner:
     """Owns lane processes, commands, evidence, and deterministic cleanup."""
 
@@ -263,9 +244,14 @@ class LaneRunner:
         )
         self.cli_reference = self.manifest["referencePins"]["devcontainersCli"]
         self.cli_version = self.cli_reference["version"]
-        self.docker = os.environ.get("DEVCONTAINER_DOCKER_BIN") or shutil.which(
-            "docker"
-        )
+        if lane == "docker":
+            self.docker = os.environ.get(
+                "DEVCONTAINER_DOCKER_BIN"
+            ) or shutil.which("docker")
+        else:
+            self.docker = os.environ.get(
+                "DEVCONTAINER_CANDIDATE_DOCKER_BIN"
+            ) or str(repository / ".build" / "debug" / "devcontainer-docker")
         self.devcontainer_docker = self.docker
         self.node_package_runner = shutil.which("npx")
         self.engine: subprocess.Popen[bytes] | None = None
@@ -274,6 +260,8 @@ class LaneRunner:
         self.builder_container_ids: set[str] = set()
         self.docker_builder_identity: dict[str, str] | None = None
         self.cleanup_differences: list[str] = []
+        self.baseline_projects: set[str] = set()
+        self.baseline_runtime_containers: set[str] = set()
         self.socket_root: Path | None = None
         self.environment = safe_environment(os.environ)
         self.harness_repository = Path(__file__).resolve().parents[2]
@@ -434,7 +422,7 @@ class LaneRunner:
     def provider_executable(self, name: str, fallback: str) -> str:
         """Keep the qualified external provider separate from the package adapter."""
 
-        return self.provider_paths.get(name) or os.environ.get(name) or fallback
+        return getattr(self, "provider_paths", {}).get(name) or os.environ.get(name) or fallback
 
     def devcontainers_command(self) -> list[str]:
         """Use the signed installation-owned Node and pinned CLI in release mode."""
@@ -480,8 +468,6 @@ class LaneRunner:
             validate_engine_fixture_routes(self.manifest)
         except ValueError as error:
             raise ParityError(f"engine fixture route preflight failed: {error}") from error
-        if not self.docker and getattr(self, "candidate_selection", None) is None:
-            raise ParityError("docker CLI is required")
         if not self.node_package_runner and (self.lane == "docker" or (
                 self.finalized_selection is None and getattr(self, "candidate_selection", None) is None)):
             raise ParityError("npx is required for the pinned @devcontainers/cli")
@@ -529,6 +515,12 @@ class LaneRunner:
 
         self.admit_finalized()
         self.admit_candidate()
+        if not self.docker or (not package_admitted and self.lane != "docker" and not os.access(self.docker, os.X_OK)):
+            if self.lane == "docker":
+                raise ParityError("Docker oracle CLI is required")
+            raise ParityError(
+                "project-owned devcontainer-docker adapter is required"
+            )
         owned_fixtures = [fixture for fixture in fixtures
                           if ENGINE_FIXTURE_ROUTES.get(fixture.identifier) == "owned_guest"
                           or (self.lane != "docker" and selected == {"E06-network-volume"}
@@ -611,13 +603,11 @@ class LaneRunner:
                            for fixture in fixtures]
             else:
                 self.configure_devcontainer_client()
-                native_stock_package = (
-                self.lane != "docker" and (
-                    self.finalized_identity is not None and self.finalized_identity.get("runtimeProfile") == "stock"
-                    or getattr(self, "candidate_identity", None) is not None and self.candidate_identity.get("runtimeProfile") == "stock"
-                )
-                )
-                if self.lane != "apple-stock" and not native_stock_package and not component_terminal_only:
+                if self.lane != "docker" and not package_admitted and any(
+                    fixture.runner == "feature-test" for fixture in fixtures
+                ):
+                    self.prepare_candidate_reference_cli()
+                if self.lane == "docker" and not component_terminal_only:
                     self.prepare_builder()
                 if self.lane == "docker" and any(fixture.identifier == "E04-image-build" for fixture in fixtures):
                     from e04_build_readiness import docker_readiness
@@ -632,6 +622,7 @@ class LaneRunner:
                             subprocess.SubprocessError, TimeoutError) as error:
                         e04_readiness_failed = True
                         self.cleanup_differences.append(f"Docker E04 builder readiness failed: {error}")
+                self.capture_runtime_state_baseline()
                 atomic_json(self.output / "fingerprint.json", self.fingerprint())
                 if e04_readiness_failed:
                     results = [{"id": fixture.identifier, "status": "failed", "durationSeconds": 0.0,
@@ -717,7 +708,7 @@ class LaneRunner:
             shutil.rmtree(self.runtime_root)
         self.runtime_root.mkdir(parents=True)
         self.socket_root = create_socket_root()
-        socket_path = self.socket_root / "docker.sock"
+        socket_path = self.socket_root / "engine.sock"
         state_path = self.runtime_root / "state.sqlite"
         container = self.provider_executable("DEVCONTAINER_CONTAINER_BIN", shutil.which("container") or "")
         if not container:
@@ -791,84 +782,34 @@ class LaneRunner:
         """Route official CLI subprocesses through the selected runtime lane."""
 
         self.devcontainer_docker = self.docker
-        identity = getattr(self, "finalized_identity", None) or getattr(self, "candidate_identity", None)
-        if self.lane == "apple-stock" or (
-                self.lane == "container-compose" and identity is not None
-                and identity.get("runtimeProfile") == "stock"):
-            self.configure_stock_builder_client()
-        if self.lane == "container-compose":
-            if self.socket_root is None or not self.docker:
-                raise ParityError(
-                    "container-compose Docker client wrapper requires a live engine"
-                )
-            compose = Path(self.package_executable("devcontainer-compose"))
-            if not compose.is_file() or not os.access(compose, os.X_OK):
-                raise ParityError(
-                    f"container-compose wrapper is not executable at {compose}"
-                )
-            wrapper = self.socket_root / "docker-container-compose"
-            docker = self.docker
-            wrapper.write_text(
-                "#!/bin/sh\n"
-                "set -eu\n"
-                f"docker={shlex.quote(docker)}\n"
-                f"compose={shlex.quote(str(compose))}\n"
-                'if [ "${1-}" = "compose" ]; then\n'
-                "    shift\n"
-                '    exec "$compose" "$@"\n'
-                "fi\n"
-                'exec "$docker" "$@"\n',
-                encoding="utf-8",
-            )
-            wrapper.chmod(0o700)
-            self.devcontainer_docker = str(wrapper)
-            self.environment["DEVCONTAINER_DOCKER_BIN"] = str(wrapper)
+        if self.lane == "docker":
             return
-
-    def configure_stock_builder_client(self) -> None:
-        """Expose the native API builder without advertising privileged Buildx."""
-
         if self.socket_root is None or not self.docker:
-            raise ParityError("stock Docker client wrapper requires a live engine")
+            raise ParityError(
+                "candidate compatibility wrapper requires a live engine"
+            )
         self.environment["DOCKER_BUILDKIT"] = "0"
-        wrapper = self.socket_root / "docker-no-buildx"
+        wrapper = self.socket_root / "devcontainer-client"
         if self.docker == str(wrapper):
             return
         docker = self.docker
-        build_filter = (
-            "import os\n"
-            "import sys\n"
-            "docker = sys.argv[1]\n"
-            "arguments = sys.argv[2:]\n"
-            "filtered = []\n"
-            "index = 0\n"
-            "while index < len(arguments):\n"
-            "    argument = arguments[index]\n"
-            '    if argument == "--load":\n'
-            "        index += 1\n"
-            "        continue\n"
-            '    if argument == "--progress":\n'
-            "        index += 2\n"
-            "        continue\n"
-            '    if argument.startswith("--progress="):\n'
-            "        index += 1\n"
-            "        continue\n"
-            "    filtered.append(argument)\n"
-            "    index += 1\n"
-            'os.environ["DOCKER_BUILDKIT"] = "0"\n'
-            "os.execv(docker, [docker, *filtered])\n"
-        )
+        compose = self.repository / ".build" / "debug" / "devcontainer-compose"
+        if not compose.is_file() or not os.access(compose, os.X_OK):
+            raise ParityError(
+                f"native Compose wrapper is not executable at {compose}"
+            )
         wrapper.write_text(
             "#!/bin/sh\n"
             "set -eu\n"
             f"docker={shlex.quote(docker)}\n"
+            f"compose={shlex.quote(str(compose))}\n"
+            'if [ "${1-}" = "compose" ]; then\n'
+            "    shift\n"
+            '    exec "$compose" "$@"\n'
+            "fi\n"
             'if [ "${1-}" = "buildx" ]; then\n'
             '    printf "%s\\n" "docker: unknown command: docker buildx" >&2\n'
             "    exit 1\n"
-            "fi\n"
-            'if [ "${1-}" = "build" ]; then\n'
-            "    exec /usr/bin/env python3 -c "
-            f"{shlex.quote(build_filter)} \"$docker\" \"$@\"\n"
             "fi\n"
             'exec "$docker" "$@"\n',
             encoding="utf-8",
@@ -878,61 +819,25 @@ class LaneRunner:
         self.docker = str(wrapper)
         self.environment["DEVCONTAINER_DOCKER_BIN"] = str(wrapper)
 
-    def prepare_builder(self) -> None:
-        if self.lane == "docker":
-            self.prepare_docker_builder()
-            return
+    def prepare_candidate_reference_cli(self) -> None:
+        """Install the checksum-pinned upstream CLI beside debug candidates."""
 
-        before = self.docker_container_inventory()
-        self.builder_name = f"devcontainer-parity-{self.lane}-{os.getpid()}"
-        arguments = [
-            self.docker,
-            "buildx",
-            "create",
-            "--name",
-            self.builder_name,
-            "--driver",
-            "docker-container",
-            "--driver-opt",
-            "restart-policy=no",
-        ]
-        if self.lane == "container-compose":
-            try:
-                resolver_configuration = Path("/etc/resolv.conf").read_text(
-                    encoding="utf-8"
-                )
-            except OSError as error:
-                raise ParityError(
-                    "cannot read host resolver configuration for the provider builder"
-                ) from error
-            nameservers = resolver_nameservers(resolver_configuration)
-            if not nameservers:
-                raise ParityError(
-                    "host resolver configuration has no usable nameservers"
-                )
-            buildkitd_config = self.output / "buildkitd.toml"
-            encoded = ", ".join(json.dumps(value) for value in nameservers)
-            buildkitd_config.write_text(
-                f"[dns]\n  nameservers = [{encoded}]\n",
-                encoding="utf-8",
-            )
-            arguments += ["--buildkitd-config", str(buildkitd_config)]
-        result = subprocess.run(
-            arguments,
-            cwd=self.repository,
-            env=self.environment,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=120,
+        executable = (self.repository / ".build/debug/devcontainer").resolve()
+        destination = (
+            executable.parent.parent
+            / "share"
+            / "devcontainer"
+            / "reference-cli"
         )
-        if result.returncode != 0:
-            raise ParityError(
-                f"cannot create isolated buildx builder: {result.stderr.strip()}"
-            )
-        self.environment["BUILDX_BUILDER"] = self.builder_name
-        bootstrap = subprocess.run(
-            [self.docker, "buildx", "inspect", "--bootstrap", self.builder_name],
+        if destination.exists():
+            shutil.rmtree(destination)
+        result = subprocess.run(
+            [
+                str(self.repository / "Tools/release/fetch-reference-cli.sh"),
+                self.cli_version,
+                str(self.cli_reference["tarballSHA256"]),
+                str(destination),
+            ],
             cwd=self.repository,
             env=self.environment,
             capture_output=True,
@@ -940,19 +845,18 @@ class LaneRunner:
             check=False,
             timeout=300,
         )
-        (self.output / "buildx-bootstrap.log").write_text(
-            bootstrap.stdout + bootstrap.stderr,
+        (self.output / "reference-cli-fetch.log").write_text(
+            result.stdout + result.stderr,
             encoding="utf-8",
         )
-        if bootstrap.returncode != 0:
-            raise ParityError(
-                f"isolated buildx builder did not become ready: {bootstrap.stderr.strip()}"
-            )
-        self.builder_container_ids = self.docker_container_inventory() - before
-        if not self.builder_container_ids:
-            raise ParityError(
-                "isolated buildx builder did not expose a dedicated container"
-            )
+        script = destination / "devcontainer.js"
+        if result.returncode != 0 or not script.is_file():
+            raise ParityError("checksum-pinned reference CLI could not be staged")
+
+    def prepare_builder(self) -> None:
+        if self.lane != "docker":
+            raise ParityError("Buildx is restricted to the Docker oracle lane")
+        self.prepare_docker_builder()
 
     def docker_builder_resource(self, kind: str, name: str) -> dict[str, Any] | None:
         """Inspect one exact Docker builder resource without listing unrelated resources."""
@@ -1213,25 +1117,56 @@ class LaneRunner:
             with closing(
                 sqlite3.connect(f"file:{state}?mode=ro", uri=True)
             ) as database:
-                projects = int(
-                    database.execute("SELECT COUNT(*) FROM projects").fetchone()[0]
-                )
-                containers = int(
-                    database.execute(
-                        "SELECT COUNT(*) FROM runtime_containers"
-                    ).fetchone()[0]
-                )
+                projects = {
+                    str(row[0])
+                    for row in database.execute("SELECT project_key FROM projects")
+                }
+                containers = {
+                    str(row[0])
+                    for row in database.execute(
+                        "SELECT runtime_id FROM runtime_containers"
+                    )
+                }
         except sqlite3.Error as error:
             self.cleanup_differences.append(
                 f"cannot inspect lane state cleanup: {error}"
             )
             return
-        if projects or containers:
+        leaked_projects = projects - getattr(self, "baseline_projects", set())
+        leaked_containers = containers - getattr(
+            self,
+            "baseline_runtime_containers",
+            set(),
+        )
+        if leaked_projects or leaked_containers:
             self.cleanup_differences.append(
                 "lane state leaked "
-                f"{projects} project claim(s) and "
-                f"{containers} runtime container record(s)"
+                f"{len(leaked_projects)} project claim(s) and "
+                f"{len(leaked_containers)} runtime container record(s)"
             )
+
+    def capture_runtime_state_baseline(self) -> None:
+        """Exclude runtime records that predate this isolated parity run."""
+
+        if self.lane == "docker":
+            return
+        state = self.runtime_root / "state.sqlite"
+        try:
+            with closing(
+                sqlite3.connect(f"file:{state}?mode=ro", uri=True)
+            ) as database:
+                self.baseline_projects = {
+                    str(row[0])
+                    for row in database.execute("SELECT project_key FROM projects")
+                }
+                self.baseline_runtime_containers = {
+                    str(row[0])
+                    for row in database.execute(
+                        "SELECT runtime_id FROM runtime_containers"
+                    )
+                }
+        except sqlite3.Error as error:
+            raise ParityError(f"cannot capture lane state baseline: {error}") from error
 
     def require_docker_oracle(self) -> None:
         result = run_checked(
@@ -1280,9 +1215,24 @@ class LaneRunner:
 
     def fingerprint(self) -> dict[str, Any]:
         commands: dict[str, Sequence[str]] = {
-            "docker": [self.docker, "version", "--format", "{{json .}}"],
             "devcontainers": [*self.devcontainers_command(), "--version"],
         }
+        if self.lane == "docker":
+            commands["docker"] = [
+                self.docker,
+                "version",
+                "--format",
+                "{{json .}}",
+            ]
+        else:
+            commands["compatibilityAdapter"] = [
+                self.docker,
+                "info",
+            ]
+            commands["compatibilityAdapterVersion"] = [
+                self.docker,
+                "--version",
+            ]
         if self.lane != "docker":
             container = self.provider_executable("DEVCONTAINER_CONTAINER_BIN", "container")
             commands["container"] = [
@@ -1292,7 +1242,7 @@ class LaneRunner:
                 "--format",
                 "json",
             ]
-        if self.lane == "container-compose":
+        if self.lane != "docker":
             commands["containerCompose"] = [
                 self.provider_executable("DEVCONTAINER_COMPOSE_BIN", "container-compose"),
                 "version",
@@ -1366,6 +1316,8 @@ class LaneRunner:
         raw.mkdir(parents=True)
         if fixture.runner == "engine":
             return self.run_engine_fixture(fixture, raw)
+        if fixture.runner == "feature-test":
+            return self.run_feature_test_fixture(fixture, raw)
         workspace_root, workspace = self.create_fixture_workspace(fixture)
         runtime_fixture = replace(fixture, directory=workspace)
         d05_cache_warmup = None
@@ -1497,6 +1449,187 @@ class LaneRunner:
             "differences": differences,
             "diagnostic": diagnostic,
         }
+
+    def run_feature_test_fixture(
+        self,
+        fixture: Any,
+        raw: Path,
+    ) -> dict[str, Any]:
+        """Run the upstream Feature author test through the selected product."""
+
+        workspace_root, workspace = self.create_fixture_workspace(fixture)
+        started = time.monotonic()
+        status = "failed"
+        observations: dict[str, str] = {}
+        differences: list[str] = []
+        diagnostic = ""
+        cleanup = ""
+        command_temporary_root: Path | None = None
+        baseline_container_ids: set[str] | None = None
+        try:
+            build_root = self.repository / ".build"
+            build_root.mkdir(parents=True, exist_ok=True)
+            command_temporary_root = Path(
+                tempfile.mkdtemp(
+                    prefix=f"feature-test-{self.lane}-",
+                    dir=build_root,
+                )
+            )
+            command_environment = dict(self.environment)
+            command_environment["TMPDIR"] = str(command_temporary_root)
+            baseline_container_ids = set(self.feature_test_container_ids())
+            arguments = [
+                "features",
+                "test",
+                "--project-folder",
+                str(workspace),
+                "--features",
+                "hello",
+                "--skip-scenarios",
+                "--skip-duplicated",
+                "--base-image",
+                (
+                    "ubuntu:24.04@sha256:"
+                    "4fbb8e6a8395de5a7550b33509421a2bafbc0aab6c06ba2cef9ebffbc7092d90"
+                ),
+                "--remote-user",
+                "root",
+                "--quiet",
+            ]
+            if self.lane == "docker":
+                command = [
+                    self.node_package_runner,
+                    "--yes",
+                    f"@devcontainers/cli@{self.cli_version}",
+                    *arguments,
+                ]
+            else:
+                command = [
+                    str(self.repository / ".build/debug/devcontainer"),
+                    *arguments,
+                ]
+            result = subprocess.run(
+                command,
+                cwd=self.repository,
+                env=command_environment,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=1800,
+            )
+            (raw / "test.stdout").write_text(result.stdout, encoding="utf-8")
+            (raw / "test.stderr").write_text(result.stderr, encoding="utf-8")
+            observations["feature_test"] = (
+                "true" if result.returncode == 0 else "false"
+            )
+            observations["automatic_cleanup"] = (
+                "true"
+                if self.wait_for_feature_test_cleanup(baseline_container_ids)
+                else "false"
+            )
+            differences = assert_contract(fixture, observations)
+            if differences:
+                raise ParityError("; ".join(differences))
+            status = "passed"
+        except (OSError, ParityError, subprocess.TimeoutExpired) as error:
+            diagnostic = str(error)
+        finally:
+            if baseline_container_ids is not None:
+                cleanup = self.cleanup_feature_test_containers(
+                    baseline_container_ids
+                )
+            if command_temporary_root is not None:
+                shutil.rmtree(command_temporary_root, ignore_errors=True)
+            workspace_cleanup = self.cleanup_fixture_workspace(workspace_root)
+            cleanup += workspace_cleanup
+            (raw / "cleanup.log").write_text(cleanup, encoding="utf-8")
+            if "ERROR:" in cleanup:
+                status = "failed"
+                diagnostic = f"{diagnostic}; {cleanup}".strip("; ")
+        return {
+            "id": fixture.identifier,
+            "status": status,
+            "durationSeconds": round(time.monotonic() - started, 3),
+            "observations": observations,
+            "differences": differences,
+            "diagnostic": diagnostic,
+        }
+
+    def feature_test_container_ids(
+        self,
+        excluding: set[str] | None = None,
+    ) -> list[str]:
+        """Return Feature-test containers without accepting free-form filters."""
+
+        result = subprocess.run(
+            [
+                self.docker,
+                "ps",
+                "-aq",
+                "--filter",
+                "label=devcontainer.is_test_run=true",
+            ],
+            cwd=self.repository,
+            env=self.environment,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        if result.returncode != 0:
+            raise ParityError("could not inspect Feature-test cleanup state")
+        ignored = excluding or set()
+        return [
+            value
+            for value in (
+                line.strip() for line in result.stdout.splitlines()
+            )
+            if value and value not in ignored
+        ]
+
+    def wait_for_feature_test_cleanup(
+        self,
+        baseline_container_ids: set[str] | None = None,
+    ) -> bool:
+        """Allow asynchronous runtime removal to reach its terminal state."""
+
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if not self.feature_test_container_ids(baseline_container_ids):
+                return True
+            time.sleep(0.1)
+        return not self.feature_test_container_ids(baseline_container_ids)
+
+    def cleanup_feature_test_containers(
+        self,
+        baseline_container_ids: set[str] | None = None,
+    ) -> str:
+        """Remove only Feature-test containers created by this fixture."""
+
+        try:
+            identifiers = self.feature_test_container_ids(baseline_container_ids)
+        except (OSError, ParityError, subprocess.TimeoutExpired) as error:
+            return f"ERROR: {error}\n"
+        output = ""
+        for identifier in identifiers:
+            result = subprocess.run(
+                [self.docker, "rm", "-f", identifier],
+                cwd=self.repository,
+                env=self.environment,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+            output += result.stdout + result.stderr
+            removal_in_progress = "removal of container" in result.stderr and (
+                "already in progress" in result.stderr
+            )
+            if result.returncode != 0 and not removal_in_progress:
+                return f"{output}ERROR: could not remove Feature-test container\n"
+        if not self.wait_for_feature_test_cleanup(baseline_container_ids):
+            return f"{output}ERROR: Feature-test container cleanup timed out\n"
+        return output
 
     def fixture_workspace_parent(self) -> Path:
         """Return the Docker-visible parent for copied fixture workspaces."""
@@ -2032,6 +2165,7 @@ class LaneRunner:
     def compose_environment(self) -> dict[str, str]:
         environment = dict(self.environment)
         if self.lane == "container-compose":
+            environment["DEVCONTAINER_BACKEND"] = "container-compose"
             environment["DEVCONTAINER_COMPOSE_PROVIDER"] = "container-compose"
             environment["DEVCONTAINER_COMPOSE_BIN"] = self.provider_executable(
                 "DEVCONTAINER_COMPOSE_BIN", shutil.which("container-compose") or "container-compose"
@@ -2105,6 +2239,7 @@ class LaneRunner:
     ) -> subprocess.CompletedProcess[str]:
         environment = dict(self.environment)
         if self.lane == "container-compose":
+            environment["DEVCONTAINER_BACKEND"] = "container-compose"
             environment["DEVCONTAINER_COMPOSE_PROVIDER"] = "container-compose"
             environment["DEVCONTAINER_COMPOSE_BIN"] = self.provider_executable(
                 "DEVCONTAINER_COMPOSE_BIN", shutil.which("container-compose") or "container-compose"
@@ -2112,7 +2247,21 @@ class LaneRunner:
         command_arguments = list(arguments)
         if (self.lane != "docker" and command_arguments and self.finalized_selection is None
                 and getattr(self, "candidate_selection", None) is None):
-            command_arguments += ["--docker-compose-path", self.package_executable("devcontainer-compose")]
+            compose_wrapper = (
+                self.package_executable("devcontainer-compose")
+            )
+            separator = (
+                command_arguments.index("--")
+                if "--" in command_arguments
+                else len(command_arguments)
+            )
+            cli_arguments = command_arguments[:separator]
+            payload_arguments = command_arguments[separator:]
+            if "--docker-path" not in cli_arguments:
+                cli_arguments += ["--docker-path", self.devcontainer_docker]
+            if "--docker-compose-path" not in cli_arguments:
+                cli_arguments += ["--docker-compose-path", str(compose_wrapper)]
+            command_arguments = cli_arguments + payload_arguments
         return subprocess.run(
             [*self.devcontainers_command(), *command_arguments],
             cwd=self.repository,
@@ -2308,14 +2457,14 @@ def safe_environment(source: Mapping[str, str]) -> dict[str, str]:
 
 
 def create_socket_root() -> Path:
-    """Create a private root whose Docker socket fits Darwin's path limit."""
+    """Create a private root whose candidate engine socket fits Darwin's limit."""
 
     socket_parent = Path("/tmp").resolve(strict=True)
     root = Path(tempfile.mkdtemp(prefix="dc-sock-", dir=str(socket_parent)))
     if root.resolve(strict=True) != root:
         shutil.rmtree(root)
         raise ParityError("compatibility socket root is not canonical")
-    socket_path = root / "docker.sock"
+    socket_path = root / "engine.sock"
     if len(os.fsencode(socket_path)) >= 104:
         shutil.rmtree(root)
         raise ParityError(

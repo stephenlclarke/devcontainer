@@ -16,7 +16,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github" / "workflows"
 STEP_BOUNDARY = re.compile(r"^ {6}- name:", re.MULTILINE)
-SMOKE_FIXTURE = ROOT / "Tools" / "ci" / "docker-compose-smoke-fixture.sh"
+SMOKE_FIXTURE = ROOT / "Tools" / "ci" / "compose-cli-smoke-fixture.sh"
+LIVE_PARITY_LANE = ROOT / "Tools" / "parity" / "run-live-lane.sh"
 GITHUB_HOSTED_RUNNER_LABELS = frozenset(
     {
         "macos-26",
@@ -309,6 +310,7 @@ class WorkflowArtifactTests(unittest.TestCase):
             ("prebuilt-binaries.yml", "package"),
             ("verify-notary-identity.yml", "verify"),
             ("recover-notary-profile.yml", "recover"),
+            ("stable-release.yml", "tag"),
         })
 
     def test_runner_specification_parser_covers_yaml_forms(self) -> None:
@@ -475,6 +477,23 @@ jobs:
             self.assertIn("\nconcurrency:\n", contents, name)
             self.assertIn("  cancel-in-progress: true\n", contents, name)
 
+    def test_sonar_compares_each_analysis_with_the_previous_commit(self) -> None:
+        workflow = (WORKFLOWS / "sonar.yml").read_text(encoding="utf-8")
+        makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+        quality = (ROOT / "QUALITY.md").read_text(encoding="utf-8")
+
+        self.assertEqual(workflow.count('== ["previous_version"]'), 2)
+        self.assertIn(
+            "SONAR_PROJECT_VERSION: ${{ env.ANALYSIS_REVISION }}",
+            workflow,
+        )
+        self.assertIn(
+            '-Dsonar.projectVersion="$$sonar_project_version"',
+            makefile,
+        )
+        self.assertIn("Previous version new-code definition", quality)
+        self.assertIn("previous analyzed\ncommit becomes the baseline", quality)
+
     def test_hosted_swift_tests_have_process_group_timeouts(self) -> None:
         required_steps = (
             ("ci.yml", "test", "Test and enforce coverage"),
@@ -540,10 +559,14 @@ jobs:
             4,
         )
         self.assertEqual(
+            makefile.count("Tools/ci/run-swift-test-shards.sh"),
+            1,
+        )
+        self.assertEqual(
             makefile.count("devcontainerPackageTests.xctest/Contents/MacOS"),
             4,
         )
-        self.assertEqual(makefile.count("--enable-code-coverage"), 5)
+        self.assertEqual(makefile.count("--enable-code-coverage"), 6)
         self.assertEqual(makefile.count("--sanitize=address"), 3)
         self.assertEqual(makefile.count("--sanitize=thread"), 3)
 
@@ -772,6 +795,8 @@ jobs:
             "candidateSha: $candidate_sha",
             "workflow: \"Stable Release Gate\"",
             "retention-days: 90",
+            'repos/${GITHUB_REPOSITORY}/immutable-releases',
+            ".immutable == true",
         ):
             self.assertIn(marker, stable)
         for marker in (
@@ -783,6 +808,12 @@ jobs:
             '.runId == $run_id',
         ):
             self.assertIn(marker, prebuilt)
+        stable_resolution = prebuilt[
+            prebuilt.index('elif [[ "${DISPATCH_REF}" =~'):
+            prebuilt.index('else\n            printf \'unsupported package ref')
+        ]
+        self.assertNotIn('"${sha}" != "${current_main}"', stable_resolution)
+        self.assertNotIn('"${sha}" != "${GITHUB_SHA}"', stable_resolution)
 
     def test_parity_container_images_are_digest_pinned(self) -> None:
         fixtures = ROOT / "Tests" / "Parity" / "fixtures"
@@ -815,6 +846,63 @@ jobs:
         self.assertIn(
             "/Tests/Parity/fixtures/V01-vscode-end-to-end",
             dependabot,
+        )
+
+    def test_release_copy_describes_an_apple_backed_engine(self) -> None:
+        contents = (WORKFLOWS / "prebuilt-binaries.yml").read_text(
+            encoding="utf-8"
+        )
+
+        self.assertIn("Apple-backed Engine API adapter", contents)
+        self.assertNotIn("Docker-compatible engine adapter", contents)
+
+    def test_release_admits_prepared_package_without_credential_prompts(self) -> None:
+        contents = (WORKFLOWS / "prebuilt-binaries.yml").read_text(encoding="utf-8")
+        package = workflow_step_block(workflow_job_block(contents, "package"),
+                                      "Verify signed and notarized native package")
+        for name in ("DEVCONTAINER_NATIVE_FINALIZED_DIRECTORY",
+                     "DEVCONTAINER_NATIVE_FINALIZATION_SHA256",
+                     "DEVCONTAINER_NATIVE_QUALIFICATION_SHA256"):
+            self.assertIn(f"vars.{name}", package)
+        self.assertIn("DEVCONTAINER_SIGNING_REQUIRED=1", package)
+        self.assertNotIn("read -p", package)
+        self.assertNotIn("read -s", package)
+
+    def test_stable_release_has_one_unattended_controller(self) -> None:
+        contents = (WORKFLOWS / "stable-release.yml").read_text(encoding="utf-8")
+
+        self.assertIn("Exact checked-in MAJOR.MINOR.PATCH version", contents)
+        self.assertIn("Create or verify the signed stable tag", contents)
+        self.assertIn("dispatch_and_wait", contents)
+        self.assertIn("X-GitHub-Api-Version: 2026-03-10", contents)
+        self.assertIn(".workflow_run_id", contents)
+        self.assertIn("stable-release-gate.yml", contents)
+        self.assertIn("prebuilt-binaries.yml", contents)
+        self.assertIn(".immutable == true", contents)
+        self.assertIn("releases/latest", contents)
+        self.assertIn("Formula/devcontainer.rb?ref=main", contents)
+        self.assertIn('GH_PROMPT_DISABLED: "1"', contents)
+        self.assertIn('GIT_TERMINAL_PROMPT: "0"', contents)
+        self.assertIn("test \"$(jq -r '.object.type'", contents)
+        self.assertNotIn("gh run list", contents)
+        self.assertNotIn("read -p", contents)
+        self.assertNotIn("read -s", contents)
+
+    def test_cli_smoke_uses_a_policy_valid_native_compose_fixture(self) -> None:
+        contents = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+
+        self.assertIn(
+            'install -m 0755 Tools/ci/compose-cli-smoke-fixture.sh \\\n'
+            '            "${RUNNER_TEMP}/container-compose"',
+            contents,
+        )
+        self.assertIn(
+            'DEVCONTAINER_COMPOSE_BIN="${RUNNER_TEMP}/container-compose"',
+            contents,
+        )
+        self.assertNotIn(
+            'DEVCONTAINER_COMPOSE_BIN="$PWD/Tools/ci/compose-cli-smoke-fixture.sh"',
+            contents,
         )
 
     def test_parity_verifies_authenticated_local_inputs_without_repeating_guests(self) -> None:
@@ -972,7 +1060,7 @@ jobs:
         commit = contents.index("- name: Commit candidate tap state locally")
         install = contents.index("- name: Install and test tap formula")
         push = contents.index("- name: Push tested tap state")
-        finalize = contents.index("- name: Finalize release after tap promotion")
+        finalize = contents.index("- name: Promote tested stable release as latest")
 
         self.assertLess(stage, render)
         self.assertLess(render, commit)
@@ -1000,6 +1088,35 @@ jobs:
         self.assertNotIn('brew tap "${tap}" "${PWD}/homebrew-tap"', contents)
         self.assertNotIn('brew untap "stephenlclarke/tap"', contents)
 
+    def test_published_recovery_reauthenticates_every_distribution_boundary(
+        self,
+    ) -> None:
+        publisher = (
+            ROOT / "Tools" / "release" / "publish-github-release.sh"
+        ).read_text(encoding="utf-8")
+        verifier = (
+            ROOT / "Tools" / "release" / "verify-recovered-assets.sh"
+        ).read_text(encoding="utf-8")
+
+        for marker in (
+            '"$GH" attestation verify "$downloaded"',
+            '--signer-workflow "$RECOVERY_SIGNER_WORKFLOW"',
+            '--source-digest "$PUBLISH_SHA"',
+            '--source-ref "$RECOVERY_SOURCE_REF"',
+            '"$RECOVERY_VERIFIER" "$temporary" "$PUBLISH_SHA"',
+        ):
+            self.assertIn(marker, publisher)
+        for marker in (
+            'python3 "$PACKAGE_VERIFIER"',
+            '--require-notarization',
+            '"$CODESIGN" --verify --strict --verbose=2',
+            '--extract-certificates',
+            "flags=.*\\(runtime\\)",
+            'notarytool info "$notary_id"',
+            '.status == "Accepted"',
+        ):
+            self.assertIn(marker, verifier)
+
     def test_every_swift_build_lane_treats_warnings_as_errors(self) -> None:
         makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
         package = (ROOT / "scripts" / "package.sh").read_text(encoding="utf-8")
@@ -1022,33 +1139,32 @@ jobs:
                 f"{name} build permits compiler warnings",
             )
 
-    def test_docker_compose_smoke_fixture_is_strict(self) -> None:
+        self.assertIn("Package.stock.resolved", docs)
+        self.assertIn("DEVCONTAINER_RUNTIME_PROFILE=stock swift package", docs)
+        self.assertIn("trap restore_resolved EXIT", docs)
+
+    def test_compose_cli_smoke_fixture_is_strict(self) -> None:
         ci = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
         smoke = workflow_step_block(
             workflow_job_block(ci, "test"),
             "CLI smoke",
         )
         success = subprocess.run(
-            [SMOKE_FIXTURE, "compose", "version"],
-            capture_output=True,
-            text=True,
-        )
-        invalid = subprocess.run(
             [SMOKE_FIXTURE, "version"],
             capture_output=True,
             text=True,
         )
-
-        self.assertIn("DEVCONTAINER_COMPOSE_PROVIDER=docker \\", smoke)
-        self.assertIn("DEVCONTAINER_DOCKER_COMPOSE_BIN='' " + "\\", smoke)
-        self.assertIn(
-            'DEVCONTAINER_DOCKER_BIN="$PWD/Tools/ci/docker-compose-smoke-fixture.sh"',
-            smoke,
+        invalid = subprocess.run(
+            [SMOKE_FIXTURE, "compose", "version"],
+            capture_output=True,
+            text=True,
         )
+
+        self.assertIn('DEVCONTAINER_COMPOSE_BIN="${RUNNER_TEMP}/container-compose"', smoke)
         self.assertEqual(success.returncode, 0, success.stderr)
         self.assertEqual(success.stdout, '{"Version":"fixture"}\n')
         self.assertEqual(invalid.returncode, 64)
-        self.assertIn("expected: compose version", invalid.stderr)
+        self.assertIn("expected: version", invalid.stderr)
 
 
 if __name__ == "__main__":
