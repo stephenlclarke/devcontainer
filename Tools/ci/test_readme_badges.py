@@ -15,7 +15,7 @@ class ReadmeBadgeTests(unittest.TestCase):
     def test_icon_uses_the_compose_header_geometry(self) -> None:
         self.assertIn(
             '<img align="left" hspace="20" '
-            'src="docs/images/devcontainer-icon.png" width="147"',
+            'src="docs/images/devcontainer-icon.png" width="200"',
             README,
         )
         self.assertIn('<br clear="left" />', README)
