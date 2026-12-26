@@ -236,6 +236,10 @@ class OwnedProcess:
             raise ValueError("Case already owns a process")
         environment = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": str(root),
                        "TMPDIR": str(root), "TMP": str(root), "TEMP": str(root), "LANG": "en_US.UTF-8"}
+        if arguments[:3] == ["/usr/bin/python3", "-I", str(Path(__file__).resolve().with_name("private_keychain.py"))]:
+            from private_keychain import require_hosted_fixture
+            require_hosted_fixture()
+            environment.update({name: os.environ[name] for name in ("GITHUB_ACTIONS", "RUNNER_ENVIRONMENT")})
         if provider_install is not None:
             if not provider_install.is_absolute() or provider_install.resolve() != provider_install:
                 raise ValueError("Provider install root must be canonical")

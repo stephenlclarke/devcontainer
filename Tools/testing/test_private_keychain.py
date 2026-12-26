@@ -13,6 +13,13 @@ from case_evidence import canonical, digest
 
 
 class PrivateKeychainTests(unittest.TestCase):
+    def test_real_api_is_not_loaded_outside_hosted_actions(self):
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "self-hosted"}), \
+                patch("private_keychain.ctypes.CDLL") as load:
+            with self.assertRaisesRegex(RuntimeError, "GitHub-hosted"):
+                operate(self.root, "create")
+            load.assert_not_called()
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(dir=os.environ['TMPDIR'])
         self.addCleanup(temporary.cleanup)

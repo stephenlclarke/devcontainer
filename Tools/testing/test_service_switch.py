@@ -48,6 +48,14 @@ class FakeLaunchd:
 
 
 class ServiceSwitchTests(unittest.TestCase):
+    def test_local_registration_is_rejected_before_launchctl(self):
+        with patch.dict("os.environ", {"GITHUB_ACTIONS": "", "RUNNER_ENVIRONMENT": ""}), \
+                patch("service_switch.subprocess.run") as run:
+            for action in ("bootstrap", "bootout"):
+                with self.assertRaisesRegex(RuntimeError, "GitHub-hosted"):
+                    Launchd().command(action, "test-only")
+            run.assert_not_called()
+
     def test_registered_program_is_read_independently_of_namespace_or_plist(self):
         backend = Launchd()
         with patch.object(backend, "command") as command:
@@ -328,7 +336,7 @@ class ServiceSwitchTests(unittest.TestCase):
 
     def test_launchctl_adapter_parses_only_identity_and_never_logs_raw_errors(self):
         backend = Launchd()
-        with patch("service_switch.subprocess.run") as run:
+        with patch("service_switch.subprocess.run") as run, patch("service_switch.require_hosted_fixture"):
             run.return_value.returncode = 0
             run.return_value.stdout = b"PID\tStatus\tLabel\n42\t0\tjob\n"
             self.assertEqual(backend.labels(), {"job"})

@@ -16,6 +16,7 @@ import stat
 import subprocess
 
 import background_items
+from private_keychain import require_hosted_fixture
 
 
 API = "com.apple.container.apiserver"
@@ -45,6 +46,8 @@ class Launchd:
         self.background_items = None
 
     def command(self, *arguments):
+        if arguments and arguments[0] in {"bootout", "bootstrap"}:
+            require_hosted_fixture()
         return subprocess.run(["/bin/launchctl", *arguments], capture_output=True,
                               timeout=10, env={"PATH": "/usr/bin:/bin"}, check=False)
 

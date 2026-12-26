@@ -23,7 +23,14 @@ import DevContainerTestStorage
 import Foundation
 import Testing
 
-@Suite(.serialized)
+private var hostedKeychainTestsEnabled: Bool {
+    ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true"
+        && ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted"
+        && !FileManager.default.fileExists(atPath: FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config/container-stack/pause-host-tests").path)
+}
+
+@Suite(.serialized, .enabled(if: hostedKeychainTestsEnabled))
 struct ServiceCommandIntegrationTests {
     @Test(arguments: [false, true])
     func `engine executable starts serves and terminates cleanly`(rejectRecovery: Bool) async throws {
