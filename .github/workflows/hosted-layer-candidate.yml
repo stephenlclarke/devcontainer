@@ -30,7 +30,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 100
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.0.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - name: Require a GitHub hosted runner
@@ -46,9 +46,11 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$RUNNER_ARCH" == ARM64 ]]
-          [[ "$(xcodebuild -version)" == $'Xcode 27.0\nBuild version 27A266a' ]]
-          [[ "$(xcrun --sdk macosx --show-sdk-version)" == 27.0 ]]
-          printf '%s  %s\n' 84b410d8143298f90ab0b721d488dab90e2fdbf23577ae6186162832a1155cb7 "$(xcrun -f swiftc)" | shasum -a 256 -c -
+          [[ "$(xcodebuild -version)" == $'Xcode 27.3\nBuild version 27C47' ]]
+          [[ "$(xcrun --sdk macosx --show-sdk-version)" == 27.3 ]]
+          sdk="$(xcrun --sdk macosx --show-sdk-path)"
+          printf '%s  %s\n' b57cfc491bdb4fd38c1c044fa558b2578fb560d630219a82f76b9b181f45789c "$sdk/SDKSettings.json" | shasum -a 256 -c -
+          printf '%s  %s\n' 0cecabe736faa93e71043e52204cdf1fe59e7f714c2a469ff1da373a251efc21 "$(xcrun -f swiftc)" | shasum -a 256 -c -
           Tools/bazel/run.sh info output_base
 
       - name: Build and qualify the dependency archives

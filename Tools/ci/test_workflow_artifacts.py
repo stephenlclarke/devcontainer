@@ -712,7 +712,7 @@ jobs:
             "stable-release-gate.yml",
         )
         developer_dir = (
-            "DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer"
+            "DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer"
         )
         for name in swift_workflows:
             contents = (WORKFLOWS / name).read_text(encoding="utf-8")
