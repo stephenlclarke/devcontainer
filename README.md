@@ -3,6 +3,7 @@
 <!-- markdownlint-disable MD013 MD033 -->
 <p>
   <img align="left" hspace="20" src="docs/images/devcontainer-icon.png" width="200" alt="devcontainer icon: a blue glass cube overlapping the standard three-row container service panel" />
+  <a href="docs/GETTING-STARTED.md"><img alt="Platform: macOS 26+ · Apple silicon" src="https://img.shields.io/badge/macOS%2026%2B%20%C2%B7%20Apple%20silicon-lightgrey?logo=apple&amp;logoColor=white" /></a>
   <a href="https://github.com/stephenlclarke/devcontainer/actions/workflows/ci.yml?query=branch%3Amain"><img alt="CI" src="https://github.com/stephenlclarke/devcontainer/actions/workflows/ci.yml/badge.svg?branch=main" /></a>
   <a href="https://github.com/stephenlclarke/devcontainer/actions/workflows/codeql.yml?query=branch%3Amain"><img alt="CodeQL" src="https://github.com/stephenlclarke/devcontainer/actions/workflows/codeql.yml/badge.svg?branch=main" /></a>
   <a href="https://github.com/stephenlclarke/devcontainer/actions/workflows/docs.yml?query=branch%3Amain"><img alt="Documentation" src="https://github.com/stephenlclarke/devcontainer/actions/workflows/docs.yml/badge.svg?branch=main" /></a>
@@ -17,7 +18,6 @@
   <a href="https://sonarcloud.io/summary/new_code?id=stephenlclarke_devcontainer"><img alt="Duplicated Lines" src="https://sonarcloud.io/api/project_badges/measure?project=stephenlclarke_devcontainer&amp;metric=duplicated_lines_density" /></a>
   <a href="https://sonarcloud.io/summary/new_code?id=stephenlclarke_devcontainer"><img alt="Lines of Code" src="https://sonarcloud.io/api/project_badges/measure?project=stephenlclarke_devcontainer&amp;metric=ncloc" /></a>
   <img alt="Repo Visitors" src="https://visitor-badge.laobi.icu/badge?page_id=stephenlclarke.devcontainer" />
-  <a href="docs/GETTING-STARTED.md"><img alt="Platform: macOS 26+ · Apple silicon" src="https://img.shields.io/badge/macOS%2026%2B%20%C2%B7%20Apple%20silicon-lightgrey" /></a>
 </p>
 <br clear="left" />
 <!-- markdownlint-enable MD033 -->
