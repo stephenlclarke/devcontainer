@@ -38,6 +38,15 @@ def ad_hoc_fixture(directory: str, source: str) -> Path:
     return executable
 
 
+def wrapper_environment(directory: str, **extra: str) -> dict[str, str]:
+    """Use the SSD when enrolled, otherwise test the wrapper's hosted scratch contract."""
+    path = Path(directory).resolve()
+    env = {"PATH": "/usr/bin:/bin", "TEST_TMPDIR": str(path), **extra}
+    if not path.is_relative_to("/Volumes/SSD/cf/bazel"):
+        env["DEVCONTAINER_HOSTED_BAZEL_ROOT"] = str(path.parent)
+    return env
+
+
 class LauncherTests(unittest.TestCase):
     def test_coverage_gate_routes_exact_inventory_without_building(self) -> None:
         with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as directory:
@@ -81,16 +90,23 @@ class LauncherTests(unittest.TestCase):
 
     def test_test_wrapper_declares_only_validated_ssd_scratch(self) -> None:
         with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as directory:
-            for temporary, status in [(directory, 0), ("/tmp", 2)]:
+            environment = wrapper_environment(directory)
+            root = environment.get("DEVCONTAINER_HOSTED_BAZEL_ROOT", "/Volumes/SSD/cf/bazel")
+            for temporary, status in [(environment["TEST_TMPDIR"], 0), ("/tmp", 2)]:
                 result = subprocess.run(
                     ["/bin/bash", str(SCRIPT.with_name("ssd-test-runner.sh")),
                      "/usr/bin/printenv", "DEVCONTAINER_TEST_SCRATCH_ROOT"],
-                    env={"PATH": "/usr/bin:/bin", "TEST_TMPDIR": temporary},
+                    env={**environment, "TEST_TMPDIR": temporary},
                     capture_output=True, text=True, check=False,
                 )
                 self.assertEqual(result.returncode, status)
                 if status == 0:
-                    self.assertEqual(result.stdout.strip(), "/Volumes/SSD/cf/bazel/")
+                    self.assertEqual(result.stdout.strip(), root + "/")
+            # Without explicit hosted scratch, local execution must enforce the SSD.
+            rejected = subprocess.run(
+                ["/bin/bash", str(SCRIPT.with_name("ssd-test-runner.sh")), "/usr/bin/true"],
+                env={"PATH": "/usr/bin:/bin", "TEST_TMPDIR": "/private/tmp"}, check=False)
+            self.assertEqual(rejected.returncode, 2)
 
     def test_hosted_test_wrapper_keeps_temporary_files_inside_runner_scratch(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -118,7 +134,7 @@ class LauncherTests(unittest.TestCase):
             alias.symlink_to("/private/tmp", target_is_directory=True)
             result = subprocess.run(
                 ["/bin/bash", str(SCRIPT.with_name("ssd-test-runner.sh")), "/usr/bin/true"],
-                env={"PATH": "/usr/bin:/bin", "TEST_TMPDIR": str(alias)}, capture_output=True, text=True, check=False,
+                env=wrapper_environment(directory, TEST_TMPDIR=str(alias.parent.resolve() / alias.name)), capture_output=True, text=True, check=False,
             )
             self.assertEqual(result.returncode, 2)
 
@@ -126,7 +142,7 @@ class LauncherTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as directory:
             result = subprocess.run(
                 ["/bin/bash", str(SCRIPT.with_name("ssd-test-runner.sh")), "/usr/bin/printenv", "BAZEL_TEST"],
-                env={"PATH": "/usr/bin:/bin", "TEST_TMPDIR": directory}, capture_output=True, text=True, check=False,
+                env=wrapper_environment(directory), capture_output=True, text=True, check=False,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.strip(), "1")
@@ -149,12 +165,12 @@ class LauncherTests(unittest.TestCase):
                                                (["-c", "exit 7"], 7, "")]:
                 result = subprocess.run(
                     ["/bin/bash", str(SCRIPT.with_name("ssd-test-runner.sh")), str(executable), *arguments],
-                    env={"PATH": "/usr/bin:/bin", "TEST_TMPDIR": directory, "DEVCONTAINER_TEST_STANDALONE": "1"},
+                    env=wrapper_environment(directory, DEVCONTAINER_TEST_STANDALONE="1"),
                     capture_output=True, text=True, check=False)
                 self.assertEqual(result.returncode, status, result.stderr)
                 if output is None:
                     copied_path = Path(result.stdout.strip())
-                    self.assertEqual(copied_path.parent, Path(directory))
+                    self.assertEqual(copied_path.parent, Path(directory).resolve())
                     self.assertTrue(copied_path.name.startswith("provider-test."))
                     self.assertFalse(copied_path.exists())
                 else:
@@ -170,7 +186,7 @@ class LauncherTests(unittest.TestCase):
                 child = subprocess.Popen(
                     ["/bin/bash", str(SCRIPT.with_name("ssd-test-runner.sh")), str(executable),
                      "-c", 'printf ready > "$1"; exec /bin/sleep 30', "test", str(ready)],
-                    env={"PATH": "/usr/bin:/bin", "TEST_TMPDIR": directory, "DEVCONTAINER_TEST_STANDALONE": "1"},
+                    env=wrapper_environment(directory, DEVCONTAINER_TEST_STANDALONE="1"),
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
                 try:
                     deadline = time.monotonic() + 5
@@ -197,7 +213,7 @@ class LauncherTests(unittest.TestCase):
                                     ("1", [str(script)]), ("1", [str(script) + ".absent"])]:
                 result = subprocess.run(
                     ["/bin/bash", str(SCRIPT.with_name("ssd-test-runner.sh")), *arguments],
-                    env={"PATH": "/usr/bin:/bin", "TEST_TMPDIR": directory, "DEVCONTAINER_TEST_STANDALONE": mode},
+                    env=wrapper_environment(directory, DEVCONTAINER_TEST_STANDALONE=mode),
                     capture_output=True, text=True, check=False)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, "")
