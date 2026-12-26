@@ -140,7 +140,9 @@ def admitted_tests(invocation: Path, source_inputs: dict, group: str, profile: s
     policy = load_policy(Path(__file__).resolve().parents[3] / "Tools/bazel/evidence-policy.json", profile)
     expected = {label: policy["tests"][label] for label in TEST_LABELS[group]}
     immutable = read_retained_test_xml(invocation, events, DATABASE if database is None else database)
-    checked = validate(events, warm=False, expected=expected, retained_xml=immutable)
+    scratch_root = invocation.resolve(strict=True).parent.parent
+    checked = validate(events, warm=False, expected=expected, retained_xml=immutable,
+                       scratch_root=scratch_root)
     return {"invocation": str(invocation), "outcomeSHA256": file_digest(invocation / "outcome.json"),
             "eventsSHA256": file_digest(invocation / "events.json"),
             "inputsSHA256": file_digest(invocation / "inputs-before.json"),

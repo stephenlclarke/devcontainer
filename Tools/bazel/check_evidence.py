@@ -142,7 +142,8 @@ def require_source_hits(text: str, required: set[str]) -> None:
 
 
 def validate(events: list[dict], warm: bool, expected: dict[str, int] | None = None,
-             retained_xml: dict[str, bytes] | None = None) -> dict:
+             retained_xml: dict[str, bytes] | None = None,
+             scratch_root: Path = Path("/Volumes/SSD/cf/bazel")) -> dict:
     """Check exact target results, completion, optional cache reuse, and XML."""
     expected = EXPECTED if expected is None else expected
     finished = [event["finished"] for event in events if "finished" in event]
@@ -169,18 +170,18 @@ def validate(events: list[dict], warm: bool, expected: dict[str, int] | None = N
             uri = urlparse(output["uri"])
             spelling = unquote(uri.path)
             if uri.scheme != "file" or uri.netloc:
-                raise ValueError("Test evidence must be a local SSD file")
+                raise ValueError("Test evidence must be a local file in the selected scratch root")
             if retained_xml is None:
                 resolved = Path(spelling).resolve()
-                if not resolved.is_relative_to("/Volumes/SSD/cf/bazel"):
-                    raise ValueError("Test evidence must be a local SSD file")
+                if not resolved.is_relative_to(scratch_root):
+                    raise ValueError("Test evidence must be a local file in the selected scratch root")
                 contents = resolved.read_text()
             else:
                 path = Path(spelling)
                 if (not path.is_absolute() or
                         any(part in {".", ".."} for part in spelling.split("/")) or
-                        not path.is_relative_to("/Volumes/SSD/cf/bazel")):
-                    raise ValueError("Test evidence must be a local SSD file")
+                        not path.is_relative_to(scratch_root)):
+                    raise ValueError("Test evidence must be a local file in the selected scratch root")
                 key = json.dumps(identity, sort_keys=True)
                 if key in used_xml or key not in retained_xml:
                     raise ValueError("Missing or duplicate immutable test XML")

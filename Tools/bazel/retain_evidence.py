@@ -230,19 +230,22 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("events", type=Path, nargs="?")
     parser.add_argument("--restore-candidate", metavar="INVOCATION")
+    parser.add_argument("--scratch-root", type=Path, default=Path("/Volumes/SSD/cf/bazel"))
     args = parser.parse_args()
     if bool(args.events) == bool(args.restore_candidate):
         parser.error("Supply events or --restore-candidate, not both")
     root = Path.home() / "Library/Application Support/ContainerFamily/retained/workflow"
     if root.resolve() != root or root.stat().st_dev != Path.home().stat().st_dev:
         raise ValueError("Retained evidence requires non-symlinked internal storage")
-    scratch = Path("/Volumes/SSD/cf/bazel")
+    scratch = args.scratch_root
+    if not scratch.is_absolute() or scratch.resolve() != scratch:
+        raise ValueError("Bazel evidence requires a real absolute scratch root")
     os.umask(0o077)
     if args.restore_candidate:
         print(restore_candidate(root / "bazel-evidence.sqlite", args.restore_candidate, scratch))
         return
     if not args.events.resolve().is_relative_to(scratch):
-        raise ValueError("Bazel events must reside on the enrolled SSD")
+        raise ValueError("Bazel events must reside in the selected scratch root")
     identifier = retain(args.events, root / "bazel-evidence.sqlite", scratch)
     print(f"Retained Bazel invocation: {identifier}")
 

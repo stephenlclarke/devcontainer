@@ -128,13 +128,14 @@ def main() -> None:
     registration = sub.add_parser("register")
     registration.add_argument("directory", type=Path)
     registration.add_argument("workspace")
+    registration.add_argument("--scratch-root", type=Path, default=SSD)
     clean = sub.add_parser("cleanup")
     clean.add_argument("--days", type=int, default=14)
     clean.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     database = RETAINED / "bazel-evidence.sqlite"
     if args.command == "register":
-        register(args.directory, args.workspace)
+        register(args.directory, args.workspace, args.scratch_root)
     else:
         print(json.dumps(cleanup(SSD, database, args.days, args.apply), sort_keys=True, indent=2))
 

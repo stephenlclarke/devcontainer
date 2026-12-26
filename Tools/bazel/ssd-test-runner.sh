@@ -7,19 +7,22 @@
 # incomplete .xctest bundle when a test authenticates its own code identity.
 set -euo pipefail
 
-[[ "${TEST_TMPDIR:-}" == /Volumes/SSD/cf/bazel/* && -d "$TEST_TMPDIR" && -w "$TEST_TMPDIR" ]] || {
-    printf 'Bazel test requires its own writable SSD temporary directory.\n' >&2
+scratch_root="${DEVCONTAINER_HOSTED_BAZEL_ROOT:-/Volumes/SSD/cf/bazel}"
+[[ "$scratch_root" == /* && "$scratch_root" != / && -d "$scratch_root" &&
+   "$(cd "$scratch_root" && pwd -P)" == "$scratch_root" ]] || exit 2
+[[ "${TEST_TMPDIR:-}" == "$scratch_root/"* && -d "$TEST_TMPDIR" && -w "$TEST_TMPDIR" ]] || {
+    printf 'Bazel test requires its own writable temporary directory.\n' >&2
     exit 2
 }
 TEST_TMPDIR="$(cd "$TEST_TMPDIR" && pwd -P)"
-[[ "$TEST_TMPDIR" == /Volumes/SSD/cf/bazel/* && "$(cd /Volumes/SSD/cf/bazel && pwd -P)" == /Volumes/SSD/cf/bazel ]] || {
+[[ "$TEST_TMPDIR" == "$scratch_root/"* ]] || {
     printf 'Bazel test scratch resolves outside its enrolled storage.\n' >&2
     exit 2
 }
 export TEST_TMPDIR
 export BAZEL_TEST=1
 export TMPDIR="$TEST_TMPDIR" TMP="$TEST_TMPDIR" TEMP="$TEST_TMPDIR"
-export DEVCONTAINER_TEST_SCRATCH_ROOT=/Volumes/SSD/cf/bazel/
+export DEVCONTAINER_TEST_SCRATCH_ROOT="$scratch_root/"
 case "${DEVCONTAINER_TEST_STANDALONE:-0}" in
     0) : ;;
     1)
@@ -47,7 +50,7 @@ fi
 # native LLVM collector. Export the profiles from this execution into the
 # standard COVERAGE_DIR; Bazel's existing LCOV merger handles source filtering.
 if [[ "${COVERAGE:-0}" == 1 && -n "${TEST_BINARIES_FOR_LLVM_COV:-}" ]]; then
-    [[ "${COVERAGE_DIR:-}" == /Volumes/SSD/cf/bazel/* ]] || exit 2
+    [[ "${COVERAGE_DIR:-}" == "$scratch_root/"* ]] || exit 2
     shopt -s nullglob
     profiles=("$COVERAGE_DIR"/*.profraw)
     if [[ ${#profiles[@]} == 0 ]]; then

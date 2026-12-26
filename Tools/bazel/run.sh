@@ -15,7 +15,13 @@ readonly SCRIPT_NAME="${SELF_PATH##*/}"
 readonly BAZEL_VERSION="8.8.0"
 readonly BAZEL_SHA256="f0ac192aba2ccaa373cdfd527d4c407cc492c1296a2f11a4b67563e4d5aa9acb"
 readonly SSD_VOLUME="/Volumes/SSD"
-readonly SSD_ROOT="$SSD_VOLUME/cf/bazel"
+bazel_root="$SSD_VOLUME/cf/bazel"
+if [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted &&
+      "${RUNNER_OS:-}" == macOS && "${RUNNER_ARCH:-}" == ARM64 &&
+      "${RUNNER_TEMP:-}" == /* && -d "$RUNNER_TEMP" ]]; then
+    bazel_root="$(cd "$RUNNER_TEMP" && pwd -P)/devcontainer-bazel"
+fi
+BAZEL_ROOT="$bazel_root"
 
 # Report an actionable failure without exposing caller environment values.
 error() {
@@ -299,7 +305,7 @@ clean_environment() {
     [[ "$host_integration" == 0 || "$host_integration" == 1 ]] || { error 'Host integration opt-in must be 0 or 1.'; return 2; }
     /usr/bin/env -i HOME="$HOME" USER="$(/usr/bin/id -un)" LOGNAME="$(/usr/bin/id -un)" \
         PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 \
-        TMPDIR="$SSD_ROOT/tmp" TMP="$SSD_ROOT/tmp" TEMP="$SSD_ROOT/tmp" \
+        TMPDIR="$BAZEL_ROOT/tmp" TMP="$BAZEL_ROOT/tmp" TEMP="$BAZEL_ROOT/tmp" \
         DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}" \
         GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/usr/bin/false GCM_INTERACTIVE=never \
         GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0= \
@@ -314,11 +320,14 @@ run_bazel() {
     local part group mirror mirror_uri imported selected imported_layers expected_groups=0 observed_groups=0
     local bazel_args=() group_args=()
     bazel_args=(--nosystem_rc --nohome_rc --noworkspace_rc "--bazelrc=$repo/.bazelrc"
-        "--output_user_root=$SSD_ROOT/output" "--host_jvm_args=-Djava.io.tmpdir=$TMPDIR"
+        "--output_user_root=$BAZEL_ROOT/output" "--host_jvm_args=-Djava.io.tmpdir=$TMPDIR"
         "$command" "--config=$profile")
+    if [[ "$BAZEL_ROOT" != "$SSD_VOLUME/cf/bazel" ]]; then
+        bazel_args+=(--lockfile_mode=error)
+    fi
     while IFS= read -r -d '' part; do bazel_args+=("$part"); done < <(execution_arguments "$@")
     if [[ "$(prebuilt_argument_parser "$@")" == 1 ]]; then
-        imported="$(clean_environment /usr/bin/env PATH=/usr/bin:/bin:/opt/homebrew/bin \
+        imported="$(clean_environment /usr/bin/env PATH=/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin \
             /usr/bin/python3 "$TOOL_DIRECTORY/artifacts/import_argument_parser.py" prepare)" || return
         selected="$(printf '%s' "$imported" | /usr/bin/plutil -extract selected raw -)" || return
         [[ "$selected" == /* && -d "$selected" && ! -L "$selected" ]] || {
@@ -332,7 +341,7 @@ run_bazel() {
         ((expected_groups += 1))
     done < <(prebuilt_groups "$@")
     if ((expected_groups > 0)); then
-        imported_layers="$(clean_environment /usr/bin/env PATH=/usr/bin:/bin:/opt/homebrew/bin \
+        imported_layers="$(clean_environment /usr/bin/env PATH=/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin \
             /usr/bin/python3 "$TOOL_DIRECTORY/artifacts/import_layers.py" prepare \
             --profile "$profile" "${group_args[@]}")" || return
         while IFS=$'\t' read -r group mirror mirror_uri; do
@@ -366,7 +375,7 @@ run_bazel() {
         fi
     done
     case "$command" in
-        build|test|coverage) bazel_args+=("--disk_cache=$SSD_ROOT/cache") ;;
+        build|test|coverage) bazel_args+=("--disk_cache=$BAZEL_ROOT/cache") ;;
         *) : ;; # Query commands have no action cache.
     esac
     case "$command" in
@@ -375,7 +384,10 @@ run_bazel() {
             # Keep this namespace short enough for Darwin Unix socket paths.
             local scratch_key
             scratch_key="$(printf '%s' "$repo" | /usr/bin/shasum -a 256)" || return
-            bazel_args+=("--test_tmpdir=$SSD_ROOT/t/${scratch_key:0:12}") ;;
+            bazel_args+=("--test_tmpdir=$BAZEL_ROOT/t/${scratch_key:0:12}")
+            if [[ "$BAZEL_ROOT" != "$SSD_VOLUME/cf/bazel" ]]; then
+                bazel_args+=("--test_env=DEVCONTAINER_HOSTED_BAZEL_ROOT=$BAZEL_ROOT")
+            fi ;;
         *) : ;; # Only test executions need test scratch.
     esac
     local measurement=()
@@ -384,7 +396,7 @@ run_bazel() {
         *) : ;; # Diagnostics do not create build timing observations.
     esac
     clean_environment ${measurement[@]+"${measurement[@]}"} "$executable" "${bazel_args[@]}" \
-        "--repository_cache=$SSD_ROOT/repository" "--build_event_json_file=$invocation/events.json"
+        "--repository_cache=$BAZEL_ROOT/repository" "--build_event_json_file=$invocation/events.json"
 }
 
 # Run Bazel once and seal reports while the workspace output lease is held.
@@ -409,12 +421,12 @@ execute_invocation() {
         run_bazel "$repo" "$command" "$invocation" "$executable" "$profile" "$@" || status=$?
     fi
     if [[ "$status" == 0 && "$(prebuilt_argument_parser "$@")" == 1 ]]; then
-        imported="$(clean_environment /usr/bin/env PATH=/usr/bin:/bin:/opt/homebrew/bin \
+        imported="$(clean_environment /usr/bin/env PATH=/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin \
             /usr/bin/python3 "$TOOL_DIRECTORY/artifacts/import_argument_parser.py" prepare)" || validation=$?
         if [[ "$validation" == 0 ]]; then
             selected="$(printf '%s' "$imported" | /usr/bin/plutil -extract selected raw -)" || validation=$?
             output_base="$(clean_environment "$executable" --nosystem_rc --nohome_rc --noworkspace_rc \
-                "--bazelrc=$repo/.bazelrc" "--output_user_root=$SSD_ROOT/output" \
+                "--bazelrc=$repo/.bazelrc" "--output_user_root=$BAZEL_ROOT/output" \
                 "--host_jvm_args=-Djava.io.tmpdir=$TMPDIR" info output_base)" || validation=$?
         fi
         if [[ "$validation" == 0 ]]; then
@@ -428,7 +440,7 @@ execute_invocation() {
         done < <(prebuilt_groups "$@")
         if ((${#group_args[@]} > 0)); then
             [[ -n "$output_base" ]] || { error 'Compiled group lacks a Bazel output base.'; return 2; }
-            clean_environment /usr/bin/env PATH=/usr/bin:/bin:/opt/homebrew/bin \
+            clean_environment /usr/bin/env PATH=/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin \
                 /usr/bin/python3 "$TOOL_DIRECTORY/artifacts/import_layers.py" verify-origin \
                 --profile "$profile" "${group_args[@]}" --output-base "$output_base" || validation=$?
         fi
@@ -442,7 +454,7 @@ execute_invocation() {
             build|test|coverage)
                 if [[ -z "$output_base" ]]; then
                     output_base="$(clean_environment "$executable" --nosystem_rc --nohome_rc --noworkspace_rc \
-                        "--bazelrc=$repo/.bazelrc" "--output_user_root=$SSD_ROOT/output" \
+                        "--bazelrc=$repo/.bazelrc" "--output_user_root=$BAZEL_ROOT/output" \
                         "--host_jvm_args=-Djava.io.tmpdir=$TMPDIR" info output_base)" || validation=$?
                 fi
                 if [[ "$validation" == 0 ]]; then
@@ -561,37 +573,44 @@ main() {
     [[ -f "$repo/MODULE.bazel" && -f "$repo/.bazelrc" ]] || { error 'Workspace must declare its Bazel module and configuration.'; return 2; }
     read -r pinned_version < "$repo/.bazelversion"
     [[ "$pinned_version" == "$BAZEL_VERSION" ]] || { error 'Bazel version and verified bootstrap checksum disagree.'; return 2; }
-    metadata="$(/usr/sbin/diskutil info -plist "$SSD_VOLUME")" || { error 'SSD is unavailable.'; return 2; }
-    actual="$(printf '%s' "$metadata" | /usr/bin/plutil -extract VolumeUUID raw -)"
-    mount="$(printf '%s' "$metadata" | /usr/bin/plutil -extract MountPoint raw -)"
-    internal="$(printf '%s' "$metadata" | /usr/bin/plutil -extract Internal raw -)"
     config_root="$HOME/Library/Application Support/ContainerFamily/retained/workflow"
     config="$config_root/ssd-volume.uuid"
-    [[ ! -L "$config" ]] || { error 'Refusing symlinked SSD enrolment.'; return 2; }
-    if [[ "$command" == configure ]]; then
-        [[ $# == 0 ]] || { error 'configure accepts no arguments.'; return 2; }
-        validate_volume "$actual" "$actual" "$mount" "$internal" || return
-        umask 077
-        ensure_directory "$config_root" || return
-        [[ "$(/usr/bin/stat -f %d "$config_root")" == "$(/usr/bin/stat -f %d "$HOME")" ]] || { error 'Retained configuration must be on internal home storage.'; return 2; }
-        if [[ -e "$config" ]]; then
-            read -r expected < "$config"
-            validate_volume "$expected" "$actual" "$mount" "$internal" || return
-        else
-            printf '%s\n' "$actual" > "$config"
+    if [[ "$BAZEL_ROOT" == "$SSD_VOLUME/cf/bazel" ]]; then
+        metadata="$(/usr/sbin/diskutil info -plist "$SSD_VOLUME")" || { error 'SSD is unavailable.'; return 2; }
+        actual="$(printf '%s' "$metadata" | /usr/bin/plutil -extract VolumeUUID raw -)"
+        mount="$(printf '%s' "$metadata" | /usr/bin/plutil -extract MountPoint raw -)"
+        internal="$(printf '%s' "$metadata" | /usr/bin/plutil -extract Internal raw -)"
+        [[ ! -L "$config" ]] || { error 'Refusing symlinked SSD enrolment.'; return 2; }
+        if [[ "$command" == configure ]]; then
+            [[ $# == 0 ]] || { error 'configure accepts no arguments.'; return 2; }
+            validate_volume "$actual" "$actual" "$mount" "$internal" || return
+            umask 077
+            ensure_directory "$config_root" || return
+            [[ "$(/usr/bin/stat -f %d "$config_root")" == "$(/usr/bin/stat -f %d "$HOME")" ]] || { error 'Retained configuration must be on internal home storage.'; return 2; }
+            if [[ -e "$config" ]]; then
+                read -r expected < "$config"
+                validate_volume "$expected" "$actual" "$mount" "$internal" || return
+            else
+                printf '%s\n' "$actual" > "$config"
+            fi
+            printf 'Enrolled SSD %s. No build started.\n' "$actual"
+            return
         fi
-        printf 'Enrolled SSD %s. No build started.\n' "$actual"
-        return
+        expected="${CONTAINER_FAMILY_SSD_UUID:-}"
+        if [[ -z "$expected" && -f "$config" ]]; then read -r expected < "$config"; fi
+        validate_volume "$expected" "$actual" "$mount" "$internal" || return
+    else
+        case "$command" in
+            build|test|cquery|aquery|info|shutdown) : ;;
+            *) error 'This command requires the enrolled local SSD.'; return 2 ;;
+        esac
     fi
-    expected="${CONTAINER_FAMILY_SSD_UUID:-}"
-    if [[ -z "$expected" && -f "$config" ]]; then read -r expected < "$config"; fi
-    validate_volume "$expected" "$actual" "$mount" "$internal" || return
     umask 077
-    ensure_directory "$SSD_ROOT" || return
+    ensure_directory "$BAZEL_ROOT" || return
     for part in bootstrap tmp t output cache repository invocations locks; do
-        ensure_directory "$SSD_ROOT/$part" || return
+        ensure_directory "$BAZEL_ROOT/$part" || return
     done
-    export TMPDIR="$SSD_ROOT/tmp" TMP="$SSD_ROOT/tmp" TEMP="$SSD_ROOT/tmp" PYTHONDONTWRITEBYTECODE=1
+    export TMPDIR="$BAZEL_ROOT/tmp" TMP="$BAZEL_ROOT/tmp" TEMP="$BAZEL_ROOT/tmp" PYTHONDONTWRITEBYTECODE=1
     ensure_directory "$config_root" || return
     if [[ "$command" == activate-runtime ]]; then
         clean_environment /usr/bin/python3 "$TOOL_DIRECTORY/../testing/native_activation.py" "$@"
@@ -618,7 +637,7 @@ main() {
         local release_helper=release_inputs.py
         if [[ "$command" == prepare-releases ]]; then
             release_helper=prepare_releases.py
-            ensure_directory "$SSD_ROOT/prepared-releases" || return
+            ensure_directory "$BAZEL_ROOT/prepared-releases" || return
             ensure_directory "$config_root/prepared-receipts" || return
         fi
         if [[ "$command" == prepare-guest-images ]]; then
@@ -630,13 +649,13 @@ main() {
         if [[ "$command" == prepare-devcontainers-cli ]]; then
             release_helper=prepare_devcontainers_cli.py
         fi
-        clean_environment /usr/bin/lockf -k -t 300 "$SSD_ROOT/locks/reference-store.lock" \
+        clean_environment /usr/bin/lockf -k -t 300 "$BAZEL_ROOT/locks/reference-store.lock" \
             /usr/bin/python3 "$TOOL_DIRECTORY/$release_helper" "$@"
         return
     fi
     if [[ "$command" == prepare-candidate ]]; then
         [[ $# == 1 || ( $# == 2 && "$second_argument" == --family=container-compose ) ]] || { error 'prepare-candidate requires ID [--family=container-compose].'; return 2; }
-        clean_environment /usr/bin/lockf -k -t 300 "$SSD_ROOT/locks/reference-store.lock" \
+        clean_environment /usr/bin/lockf -k -t 300 "$BAZEL_ROOT/locks/reference-store.lock" \
             /usr/bin/python3 "$TOOL_DIRECTORY/prepare_candidate.py" "$@"
         return
     fi
@@ -663,10 +682,10 @@ main() {
     [[ -d "$DEVELOPER_DIR/Platforms/MacOSX.platform" ]] || {
         error 'DEVELOPER_DIR must select full Xcode, not standalone Command Line Tools.'; return 2;
     }
-    executable="$SSD_ROOT/bootstrap/bazel-$BAZEL_VERSION-darwin-arm64"
+    executable="$BAZEL_ROOT/bootstrap/bazel-$BAZEL_VERSION-darwin-arm64"
     if ! verify_digest "$executable" "$BAZEL_SHA256"; then
         [[ ! -e "$executable" && ! -L "$executable" ]] || { error 'Cached Bazel failed verification; preserve it for diagnosis.'; return 2; }
-        partial="$(mktemp "$SSD_ROOT/tmp/bazel.XXXXXX")"
+        partial="$(mktemp "$BAZEL_ROOT/tmp/bazel.XXXXXX")"
         if ! /usr/bin/curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
             -o "$partial" "https://releases.bazel.build/$BAZEL_VERSION/release/bazel-$BAZEL_VERSION-darwin-arm64" \
             || ! verify_digest "$partial" "$BAZEL_SHA256"; then
@@ -677,25 +696,25 @@ main() {
         mv "$partial" "$executable"
     fi
     bazel_args=(--nosystem_rc --nohome_rc --noworkspace_rc "--bazelrc=$repo/.bazelrc"
-        "--output_user_root=$SSD_ROOT/output" "--host_jvm_args=-Djava.io.tmpdir=$TMPDIR")
+        "--output_user_root=$BAZEL_ROOT/output" "--host_jvm_args=-Djava.io.tmpdir=$TMPDIR")
     cd "$repo"
     case "$command" in
         shutdown) [[ $# == 0 ]] || { error 'shutdown accepts no arguments.'; return 2; }
             clean_environment "$executable" "${bazel_args[@]}" shutdown ;;
         *) if [[ "$command" == info ]]; then
                 # info writes no BEP, so do not leave an empty run directory.
-                invocation="$SSD_ROOT/invocations/diagnostic-info"
+                invocation="$BAZEL_ROOT/invocations/diagnostic-info"
             else
-                invocation="$(mktemp -d "$SSD_ROOT/invocations/run.XXXXXX")"
-                clean_environment /usr/bin/python3 "$TOOL_DIRECTORY/hygiene.py" register "$invocation" "$repo" || return
+                invocation="$(mktemp -d "$BAZEL_ROOT/invocations/run.XXXXXX")"
+                clean_environment /usr/bin/python3 "$TOOL_DIRECTORY/hygiene.py" register "$invocation" "$repo" --scratch-root "$BAZEL_ROOT" || return
                 printf 'Bazel evidence: %s\n' "$invocation" >&2
             fi
             workspace_key="$(printf '%s' "$repo" | /usr/bin/shasum -a 256)"
             # The child expands its own positional arguments under the lease.
             # shellcheck disable=SC2016
-            clean_environment /usr/bin/lockf -k -t 300 "$SSD_ROOT/locks/${workspace_key%% *}.lock" \
-                /bin/bash -c 'source "$1"; shift; execute_invocation "$@"' _ "$SELF_PATH" \
-                "$repo" "$command" "$invocation" "$executable" "$profile" "$@" ;;
+            clean_environment /usr/bin/lockf -k -t 300 "$BAZEL_ROOT/locks/${workspace_key%% *}.lock" \
+                /bin/bash -c 'source "$1"; BAZEL_ROOT="$2"; shift 2; execute_invocation "$@"' _ "$SELF_PATH" \
+                "$BAZEL_ROOT" "$repo" "$command" "$invocation" "$executable" "$profile" "$@" ;;
     esac
 }
 

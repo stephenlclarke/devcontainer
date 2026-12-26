@@ -92,6 +92,26 @@ class LauncherTests(unittest.TestCase):
                 if status == 0:
                     self.assertEqual(result.stdout.strip(), "/Volumes/SSD/cf/bazel/")
 
+    def test_hosted_test_wrapper_keeps_temporary_files_inside_runner_scratch(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            scratch = Path(directory).resolve()
+            inside = scratch / "test"
+            inside.mkdir()
+            outside = scratch / "outside"
+            outside.symlink_to(scratch.parent, target_is_directory=True)
+            for temporary, status in ((inside, 0), (outside, 2), (scratch.parent, 2)):
+                with self.subTest(temporary=temporary):
+                    result = subprocess.run(
+                        ["/bin/bash", str(SCRIPT.with_name("ssd-test-runner.sh")),
+                         "/usr/bin/printenv", "DEVCONTAINER_TEST_SCRATCH_ROOT"],
+                        env={"PATH": "/usr/bin:/bin", "TEST_TMPDIR": str(temporary),
+                             "DEVCONTAINER_HOSTED_BAZEL_ROOT": str(scratch)},
+                        capture_output=True, text=True, check=False,
+                    )
+                    self.assertEqual(result.returncode, status, result.stderr)
+                    if status == 0:
+                        self.assertEqual(result.stdout.strip(), str(scratch) + "/")
+
     def test_test_wrapper_rejects_scratch_symlink_outside_ssd(self) -> None:
         with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as directory:
             alias = Path(directory) / "escape"
