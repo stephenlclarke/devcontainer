@@ -20,274 +20,6 @@ import DevContainerModel
 import DevContainerRuntimeSPI
 import Foundation
 
-// Event polling, Docker-compatible events, and managed network-host recovery
-// share actor-isolated state; the runtime is split across focused extension
-// files, while this cohesive event boundary exceeds the default line limit.
-// swiftlint:disable file_length
-
-actor AppleEventPoller {
-    typealias SnapshotProvider = @Sendable (RuntimeRequestContext) async throws
-        -> [String: ContainerSnapshot]
-
-    private struct Subscription {
-        let continuation: AsyncThrowingStream<RuntimeEvent, any Error>.Continuation
-        let since: Date?
-        let until: Date?
-        let labels: [String: String]
-        var previous: [String: ContainerSnapshot]
-        var sequence: Int64
-    }
-
-    private let snapshotProvider: SnapshotProvider
-    private var latestSnapshot: [String: ContainerSnapshot]?
-    private var initialSnapshotTask: Task<[String: ContainerSnapshot], Error>?
-    private var subscriptions: [UUID: Subscription] = [:]
-    private var pollingTask: Task<Void, Never>?
-    private var pollingID: UUID?
-    private var changeGeneration: UInt64 = 0
-    private var changeWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
-
-    init(snapshotProvider: @escaping SnapshotProvider) {
-        self.snapshotProvider = snapshotProvider
-    }
-
-    func subscribe(
-        continuation: AsyncThrowingStream<RuntimeEvent, any Error>.Continuation,
-        since: Date?,
-        until: Date?,
-        labels: [String: String],
-        context: RuntimeRequestContext
-    ) async throws -> UUID {
-        let identifier = UUID()
-        let initial = try await snapshot(context: context)
-        subscriptions[identifier] = Subscription(
-            continuation: continuation,
-            since: since,
-            until: until,
-            labels: labels,
-            previous: Self.filtered(initial, labels: labels),
-            sequence: Int64(Date().timeIntervalSince1970 * 1_000_000)
-        )
-        startPollingIfNeeded()
-        return identifier
-    }
-
-    func unsubscribe(_ identifier: UUID) {
-        subscriptions.removeValue(forKey: identifier)
-        if subscriptions.isEmpty {
-            stopPolling()
-        }
-    }
-
-    func shutdown() {
-        for subscription in subscriptions.values {
-            subscription.continuation.finish()
-        }
-        subscriptions.removeAll()
-        stopPolling()
-    }
-
-    func notifyChanged() {
-        changeGeneration &+= 1
-        let waiters = changeWaiters.values
-        changeWaiters.removeAll(keepingCapacity: true)
-        for waiter in waiters {
-            waiter.resume()
-        }
-    }
-
-    private func snapshot(
-        context: RuntimeRequestContext
-    ) async throws -> [String: ContainerSnapshot] {
-        if let latestSnapshot {
-            return latestSnapshot
-        }
-        if let initialSnapshotTask {
-            return try await initialSnapshotTask.value
-        }
-        let provider = snapshotProvider
-        let task = Task {
-            try await provider(context)
-        }
-        initialSnapshotTask = task
-        do {
-            let snapshot = try await task.value
-            latestSnapshot = snapshot
-            initialSnapshotTask = nil
-            return snapshot
-        } catch {
-            initialSnapshotTask = nil
-            throw error
-        }
-    }
-
-    private func startPollingIfNeeded() {
-        guard pollingTask == nil else {
-            return
-        }
-        let identifier = UUID()
-        pollingID = identifier
-        let observedGeneration = changeGeneration
-        pollingTask = Task { [weak self] in
-            await self?.poll(
-                identifier: identifier,
-                observedGeneration: observedGeneration
-            )
-        }
-    }
-
-    private func stopPolling() {
-        pollingTask?.cancel()
-        pollingTask = nil
-        pollingID = nil
-        latestSnapshot = nil
-    }
-
-    private func poll(
-        identifier: UUID,
-        observedGeneration initialGeneration: UInt64
-    ) async {
-        var observedGeneration = initialGeneration
-        defer {
-            if pollingID == identifier {
-                pollingTask = nil
-                pollingID = nil
-                if subscriptions.isEmpty {
-                    latestSnapshot = nil
-                } else {
-                    startPollingIfNeeded()
-                }
-            }
-        }
-        do {
-            while !Task.isCancelled {
-                guard !activeSubscriptionIDs(at: Date()).isEmpty else {
-                    return
-                }
-                await waitForChange(after: observedGeneration)
-                guard
-                    !Task.isCancelled,
-                    !subscriptions.isEmpty
-                else {
-                    continue
-                }
-                // The subscription set can change while the poller sleeps.
-                // Re-evaluate immediately before reading the inventory so a
-                // late subscriber sees this snapshot and an expired one never
-                // receives an event beyond its requested deadline.
-                let active = activeSubscriptionIDs(at: Date())
-                guard !active.isEmpty else {
-                    return
-                }
-                let current = try await snapshotProvider(RuntimeRequestContext())
-                latestSnapshot = current
-                publish(current, to: active, timestamp: Date())
-                observedGeneration = changeGeneration
-            }
-        } catch is CancellationError {
-            return
-        } catch {
-            for subscription in subscriptions.values {
-                subscription.continuation.finish(throwing: error)
-            }
-            subscriptions.removeAll()
-        }
-    }
-
-    private func waitForChange(after observedGeneration: UInt64) async {
-        guard changeGeneration == observedGeneration else {
-            return
-        }
-        let identifier = UUID()
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                guard changeGeneration == observedGeneration else {
-                    continuation.resume()
-                    return
-                }
-                changeWaiters[identifier] = continuation
-                scheduleChangeWaiterTimeout(identifier)
-            }
-        } onCancel: {
-            Task {
-                await self.resumeChangeWaiter(identifier)
-            }
-        }
-    }
-
-    private func scheduleChangeWaiterTimeout(_ identifier: UUID) {
-        Task {
-            try? await Task.sleep(for: .milliseconds(200))
-            self.resumeChangeWaiter(identifier)
-        }
-    }
-
-    private func resumeChangeWaiter(_ identifier: UUID) {
-        changeWaiters.removeValue(forKey: identifier)?.resume()
-    }
-
-    private func activeSubscriptionIDs(at timestamp: Date) -> [UUID] {
-        var active: [UUID] = []
-        var expired: [UUID] = []
-        for (identifier, subscription) in subscriptions {
-            guard subscription.until.map({ timestamp < $0 }) ?? true else {
-                expired.append(identifier)
-                continue
-            }
-            active.append(identifier)
-        }
-        for identifier in expired {
-            subscriptions.removeValue(forKey: identifier)?.continuation.finish()
-        }
-        return active
-    }
-
-    private func publish(
-        _ snapshot: [String: ContainerSnapshot],
-        to identifiers: [UUID],
-        timestamp: Date
-    ) {
-        for identifier in identifiers {
-            guard var subscription = subscriptions[identifier] else {
-                continue
-            }
-            let current = Self.filtered(snapshot, labels: subscription.labels)
-            let events = AppleContainerRuntime.lifecycleEvents(
-                previous: subscription.previous,
-                current: current,
-                timestamp: timestamp,
-                since: subscription.since,
-                sequence: &subscription.sequence
-            )
-            for event in events {
-                subscription.continuation.yield(event)
-            }
-            subscription.previous = current
-            subscriptions[identifier] = subscription
-        }
-    }
-
-    private static func filtered(
-        _ snapshots: [String: ContainerSnapshot],
-        labels: [String: String]
-    ) -> [String: ContainerSnapshot] {
-        var filtered: [String: ContainerSnapshot] = [:]
-        filtered.reserveCapacity(snapshots.count)
-        for (identifier, snapshot) in snapshots {
-            guard labels.allSatisfy({ key, expected in
-                guard let actual = snapshot.spec.labels[key] else {
-                    return false
-                }
-                return expected.isEmpty || actual == expected
-            }) else {
-                continue
-            }
-            filtered[identifier] = snapshot
-        }
-        return filtered
-    }
-}
-
 extension AppleContainerRuntime {
     static let maximumManagedHostsBytes = 1024 * 1024
     static let maximumManagedHostsBase64Bytes =
@@ -561,17 +293,53 @@ extension AppleContainerRuntime {
 
     func synchronizeNetworkHosts(
         context: RuntimeRequestContext,
-        containers: [ContainerSnapshot]? = nil
+        targetID: RuntimeID? = nil
     ) async throws {
-        let inventory: [ContainerSnapshot] = if let containers {
-            containers
-        } else {
-            try await listContainers(
-                all: true,
-                labels: [:],
-                context: context
+        _ = try await synchronizeNetworkHostsAndInventory(context: context, targetID: targetID)
+    }
+
+    func synchronizeNetworkHostsAndInventory(
+        context: RuntimeRequestContext,
+        targetID: RuntimeID? = nil,
+        beforeTransfers: (@Sendable ([ContainerSnapshot]) async throws -> Void)? = nil
+    ) async throws -> [ContainerSnapshot] {
+        let previous = networkHostsOperation?.task
+        let identifier = UUID()
+        let task = Task {
+            // Actor isolation alone does not serialize file transfers across
+            // awaits. A failed predecessor must not poison later recovery.
+            _ = try? await previous?.value
+            try context.checkActive()
+            return try await self.performNetworkHostsSynchronization(
+                context: context,
+                targetID: targetID,
+                beforeTransfers: beforeTransfers
             )
         }
+        networkHostsOperation = (identifier, task)
+        defer {
+            if networkHostsOperation?.id == identifier {
+                networkHostsOperation = nil
+            }
+        }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    private func performNetworkHostsSynchronization(
+        context: RuntimeRequestContext,
+        targetID: RuntimeID?,
+        beforeTransfers: (@Sendable ([ContainerSnapshot]) async throws -> Void)?
+    ) async throws -> [ContainerSnapshot] {
+        // Read after acquiring the transfer queue: caller snapshots may have
+        // become stale while another reconciliation was uploading files.
+        let inventory = try await listContainers(all: true, labels: [:], context: context)
+        // Start forwarding before copies can suspend: an intervening process
+        // exit must close existing listeners, never precede a stale late open.
+        try await beforeTransfers?(inventory)
         let observed = Dictionary(
             uniqueKeysWithValues: inventory.map {
                 ($0.runtimeID.rawValue, $0.createdAt)
@@ -587,16 +355,20 @@ extension AppleContainerRuntime {
                 }
         }
         guard !running.isEmpty else {
-            return
+            return inventory
         }
 
         for target in running {
+            if let targetID, target.runtimeID != targetID {
+                continue
+            }
             try await synchronizeNetworkHosts(
                 target: target,
                 containers: running,
                 context: context
             )
         }
+        return inventory
     }
 
     // Direct and CLI fallback copies intentionally retain identical
@@ -611,12 +383,22 @@ extension AppleContainerRuntime {
         let targetID = target.runtimeID.rawValue
         let nextState = AppleManagedHostsState(
             createdAt: target.createdAt,
+            startedAt: target.startedAt,
             managedHosts: hosts
         )
-        guard managedHostsState[targetID] != nextState else {
+        guard
+            managedHostsState[targetID] != nextState,
+            try await networkHostsTargetIsCurrent(target, context: context)
+        else {
             return
         }
-        let temporary = try TemporaryDirectory(base: Self.transferDirectory)
+        if try await updateMountedNetworkHosts(target: target, hosts: hosts, context: context) {
+            if try await networkHostsTargetIsCurrent(target, context: context) {
+                managedHostsState[targetID] = nextState
+            }
+            return
+        }
+        let temporary = try TemporaryDirectory(base: transferRoot)
         defer { temporary.remove() }
         let localHosts = temporary.url.appendingPathComponent("hosts")
         if useDirectContainerAPI {
@@ -633,6 +415,7 @@ extension AppleContainerRuntime {
                 "\(targetID):/etc/hosts",
                 localHosts.path
             ])
+            try context.checkActive()
             let observedState = await (try? inspectContainer(
                 id: targetID,
                 context: context
@@ -650,7 +433,10 @@ extension AppleContainerRuntime {
         let current = try String(contentsOf: localHosts, encoding: .utf8)
         let updated = Self.replacingManagedHosts(in: current, with: hosts)
         if current != updated {
-            try Data(updated.utf8).write(to: localHosts, options: .atomic)
+            guard try await networkHostsTargetIsCurrent(target, context: context) else { return }
+            // This private staging copy needs no atomic publication. Keep its
+            // downloaded permissions rather than changing transfer metadata.
+            try Data(updated.utf8).write(to: localHosts)
             if useDirectContainerAPI {
                 guard try await copyHostsIntoContainer(
                     id: targetID,
@@ -660,11 +446,13 @@ extension AppleContainerRuntime {
                     return
                 }
             } else {
+                try await requireCompletedCreation(id: targetID)
                 let upload = try await command([
                     "cp",
                     localHosts.path,
                     "\(targetID):/etc/hosts"
                 ])
+                try context.checkActive()
                 if upload.exitCode != 0 {
                     let observedState = await (try? inspectContainer(
                         id: targetID,
@@ -679,7 +467,9 @@ extension AppleContainerRuntime {
                 try requireSuccess(upload, operation: "container hosts upload")
             }
         }
-        managedHostsState[targetID] = nextState
+        if try await networkHostsTargetIsCurrent(target, context: context) {
+            managedHostsState[targetID] = nextState
+        }
     }
 
     /// Apple's copy API cannot read the guest-generated `/etc/hosts` on the
@@ -962,7 +752,11 @@ extension AppleContainerRuntime {
             return nil
         }
         let names = Set(
-            [source.spec.name, source.spec.hostname].compactMap(\.self)
+            [
+                source.spec.name,
+                source.spec.hostname,
+                nativeComposeServiceName(labels: source.spec.labels)
+            ].compactMap(\.self)
                 + attachment.aliases
         ).filter(isSafeHostName)
         guard !names.isEmpty else {
@@ -1147,6 +941,12 @@ extension AppleContainerRuntime {
             exitCode: record.exitCode,
             networkAddresses: record.networkAddresses
         )
+        if let original = record.spec.labels[Self.composeImageReferenceLabel],
+           Self.validImageDigest(original), record.spec.image == original
+        {
+            // Bare spelling is projected only after descriptor/platform-bound OCI config verification.
+            snapshot.imageID = original
+        }
         if let requestedSpec {
             snapshot.spec = Self.effectiveContainerSpec(
                 requested: requestedSpec,

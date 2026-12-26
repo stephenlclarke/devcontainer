@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 from typing import Sequence
 
 from dependency_metadata import Dependency, load_dependencies
+from reference_runtime_metadata import LEGAL_FILES, REFERENCE_FILES, reference_packages
 from versioning import require_commit, require_semantic_version
 
 
@@ -170,7 +171,8 @@ def require_sbom(
     commit: str,
     source_date_epoch: int,
     dependencies: list[Dependency],
-    bundled_file_checksums: dict[str, str],
+    bundled_file_checksums: dict[str, str] | None = None,
+    runtime_packages: list[dict] | None = None,
 ) -> None:
     """Require SPDX metadata for the root and every exact resolved dependency."""
 
@@ -182,13 +184,11 @@ def require_sbom(
     if not all(isinstance(package, dict) for package in packages):
         raise ValueError("package SBOM contains a non-object package")
     by_name = {package.get("name"): package for package in packages}
-    resolved_names = {dependency.identity for dependency in dependencies}
-    expected_names = {
-        "devcontainer",
-        *resolved_names,
-        "devcontainers-cli",
-        "container-compose",
-    }
+    runtime_packages = runtime_packages or []
+    expected_names = {"devcontainer", *(dependency.identity for dependency in dependencies),
+                      *(package["name"] for package in runtime_packages)}
+    if bundled_file_checksums is not None:
+        expected_names.update({"devcontainers-cli", "container-compose"})
     if set(by_name) != expected_names or len(packages) != len(expected_names):
         raise ValueError("package SBOM dependency set is incomplete")
     root = by_name["devcontainer"]
@@ -235,31 +235,43 @@ def require_sbom(
             raise ValueError(
                 f"package SBOM metadata is invalid for {dependency.identity}"
             )
-    for name, license_name in (
-        ("devcontainers-cli", "MIT"),
-        ("container-compose", "Apache-2.0"),
-    ):
-        package = by_name[name]
-        checksums = package.get("checksums")
-        if (
-            not isinstance(package.get("versionInfo"), str)
-            or not package["versionInfo"]
-            or not str(package.get("downloadLocation", "")).startswith("https://")
-            or package.get("licenseDeclared") != license_name
-            or package.get("licenseConcluded") != license_name
-            or not str(package.get("sourceInfo", "")).startswith("Exact Git revision ")
-            or not isinstance(checksums, list)
-            or len(checksums) != 1
-            or checksums[0].get("algorithm") != "SHA256"
-            or len(str(checksums[0].get("checksumValue", ""))) != 64
+    if bundled_file_checksums is not None:
+        for name, license_name in (
+            ("devcontainers-cli", "MIT"),
+            ("container-compose", "Apache-2.0"),
         ):
-            raise ValueError(f"package SBOM metadata is invalid for {name}")
-        expected_checksum = bundled_file_checksums.get(name)
-        if (
-            expected_checksum is not None
-            and checksums[0]["checksumValue"] != expected_checksum
-        ):
-            raise ValueError(f"package SBOM checksum does not match bundled {name}")
+            package = by_name[name]
+            checksums = package.get("checksums")
+            if (
+                not isinstance(package.get("versionInfo"), str)
+                or not package["versionInfo"]
+                or not str(package.get("downloadLocation", "")).startswith("https://")
+                or package.get("licenseDeclared") != license_name
+                or package.get("licenseConcluded") != license_name
+                or not str(package.get("sourceInfo", "")).startswith("Exact Git revision ")
+                or not isinstance(checksums, list)
+                or len(checksums) != 1
+                or checksums[0].get("algorithm") != "SHA256"
+                or len(str(checksums[0].get("checksumValue", ""))) != 64
+            ):
+                raise ValueError(f"package SBOM metadata is invalid for {name}")
+            expected_checksum = bundled_file_checksums.get(name)
+            if (
+                expected_checksum is not None
+                and checksums[0]["checksumValue"] != expected_checksum
+            ):
+                raise ValueError(f"package SBOM checksum does not match bundled {name}")
+    if runtime_packages:
+        for name, package in by_name.items():
+            expected_id = ("SPDXRef-Package-devcontainer" if name == "devcontainer" else
+                           "SPDXRef-" + "".join(character if character.isalnum() else "-" for character in name))
+            if name not in {runtime["name"] for runtime in runtime_packages} and (
+                package.get("SPDXID") != expected_id or package.get("filesAnalyzed") is not False
+            ):
+                raise ValueError("native package SBOM identity is invalid: " + name)
+    for package in runtime_packages:
+        if by_name[package["name"]] != package:
+            raise ValueError("package SBOM runtime metadata is invalid: " + package["name"])
     relationships = value.get("relationships")
     if not isinstance(relationships, list):
         raise ValueError("package SBOM is missing dependency relationships")
@@ -276,6 +288,7 @@ def require_sbom(
         for name in expected_names
         if name != "devcontainer"
     }
+    expected_related.update(package["SPDXID"] for package in runtime_packages)
     if related != expected_related or len(relationships) != len(expected_related):
         raise ValueError("package SBOM dependency relationships are incomplete")
 
@@ -447,16 +460,19 @@ def verify_archive(
     commit: str,
     require_notarization: bool,
     dependencies: list[Dependency],
+    resolved_sha256: str | None = None,
 ) -> bool:
     """Validate archive structure, metadata, SBOM, and notary evidence."""
 
     root = f"devcontainer-{version}"
-    required_executables = {
+    common_executables = {
         f"{root}/bin/devcontainer",
         f"{root}/bin/devcontainer-docker",
         f"{root}/bin/devcontainer-compose",
         f"{root}/bin/devcontainer-engine",
         f"{root}/libexec/container/plugins/devcontainer/bin/devcontainer",
+    }
+    bundled_executables = {
         f"{root}/libexec/devcontainer-compose/bin/compose",
         f"{root}/libexec/devcontainer-compose/resources/compose-normalizer",
         f"{root}/libexec/devcontainer-compose/resources/volume-initializer/compose-volume-initializer-linux-arm64",
@@ -484,13 +500,6 @@ def verify_archive(
             for member in members
             if member.isfile() and member.mode & 0o111
         }
-        if executable_members != required_executables:
-            unexpected = sorted(executable_members - required_executables)
-            missing = sorted(required_executables - executable_members)
-            raise ValueError(
-                "package executable inventory is not exact: "
-                f"unexpected={unexpected}, missing={missing}"
-            )
         source_date_epochs = {member.mtime for member in members}
         if len(source_date_epochs) != 1:
             raise ValueError("archive timestamps are not normalized")
@@ -506,6 +515,76 @@ def verify_archive(
         by_name = {member.name.rstrip("/"): member for member in members}
         if len(by_name) != len(members):
             raise ValueError("archive contains duplicate member names")
+        metadata_root = f"{root}/share/devcontainer"
+        reference_root = f"{root}/libexec/devcontainer/reference/"
+        candidate_name = f"{metadata_root}/candidate.json"
+        runtime_packages = []
+        required_executables = set(common_executables)
+        if candidate_name in by_name:
+            if resolved_sha256 is None:
+                raise ValueError("native package requires the selected dependency lock digest")
+            candidate = read_json_member(archive, candidate_name)
+            selected_lock = read_text_member(archive, f"{metadata_root}/Package.resolved").encode()
+            if hashlib.sha256(selected_lock).hexdigest() != resolved_sha256:
+                raise ValueError("native packaged dependency lock differs from selected lock")
+            runtime_members = {name.removeprefix(reference_root): member for name, member in by_name.items()
+                               if name.startswith(reference_root) and not member.isdir()}
+            if set(runtime_members) != REFERENCE_FILES:
+                raise ValueError("native runtime archive file inventory is incomplete")
+            files = {}
+            for name, member in runtime_members.items():
+                if not member.isfile() or member.size <= 0:
+                    raise ValueError("native runtime archive member is invalid: " + name)
+                if name != "node":
+                    if member.mode & 0o111:
+                        raise ValueError("native runtime metadata must not be executable: " + name)
+                    files[name] = archive.extractfile(member).read()
+            for name in LEGAL_FILES:
+                require_nonempty_regular_member(archive, reference_root + name)
+            runtime_packages = reference_packages(candidate, files, version=version, commit=commit,
+                                                  resolved_sha256=resolved_sha256)
+            required_executables.update({f"{root}/bin/devcontainer-docker", reference_root + "node"})
+            if candidate.get("schemaVersion") == 2:
+                launcher_root = f"{root}/libexec/devcontainer/terminal-launcher/"
+                launcher_hashes = candidate.get("terminalLaunchers")
+                license_hash = candidate.get("goSDKLicenseSHA256")
+                if (not isinstance(launcher_hashes, dict)
+                        or set(launcher_hashes) != {"arm64", "amd64"}
+                        or not isinstance(license_hash, str)
+                        or not re.fullmatch(r"[0-9a-f]{64}", license_hash)):
+                    raise ValueError("native terminal launcher receipt is invalid")
+                for architecture, machine in (("arm64", 183), ("amd64", 62)):
+                    relative = "devcontainer-terminal-linux-" + architecture
+                    path = launcher_root + relative
+                    required_executables.add(path)
+                    member = by_name.get(path)
+                    stream = archive.extractfile(member) if member is not None and member.isfile() else None
+                    header = stream.read(64) if stream is not None else b""
+                    if (member is None or not member.mode & 0o111 or len(header) < 64
+                            or header[:6] != b"\x7fELF\x02\x01"
+                            or int.from_bytes(header[18:20], "little") != machine):
+                        raise ValueError("native terminal launcher has an invalid ELF layout: " + architecture)
+                    stream = archive.extractfile(member)
+                    if stream is None or hashlib.sha256(stream.read()).hexdigest() != launcher_hashes[architecture]:
+                        raise ValueError("native terminal launcher differs from candidate receipt: " + architecture)
+                license_path = launcher_root + "GO-LICENSE.txt"
+                require_nonempty_regular_member(archive, license_path)
+                license_member = by_name[license_path]
+                license_stream = archive.extractfile(license_member)
+                if (license_member.mode & 0o111 or license_stream is None
+                        or hashlib.sha256(license_stream.read()).hexdigest() != license_hash):
+                    raise ValueError("native Go SDK license differs from candidate receipt")
+        else:
+            if any(name.startswith(reference_root) for name in by_name):
+                raise ValueError("native runtime closure requires candidate.json")
+            required_executables.update(bundled_executables)
+        if executable_members != required_executables:
+            unexpected = sorted(executable_members - required_executables)
+            missing = sorted(required_executables - executable_members)
+            raise ValueError(
+                "package executable inventory is not exact: "
+                f"unexpected={unexpected}, missing={missing}"
+            )
         for executable in required_executables:
             member = by_name.get(executable)
             if member is None or not member.isfile() or not member.mode & 0o111:
@@ -516,60 +595,61 @@ def verify_archive(
             archive,
             f"{root}/libexec/container/plugins/devcontainer/config.toml",
         )
-        require_nonempty_regular_member(
-            archive,
-            f"{root}/libexec/devcontainer-compose/resources/build-info.json",
-        )
-        require_native_compose_build_info(
-            read_json_member(
+        if candidate_name not in by_name:
+            require_nonempty_regular_member(
                 archive,
                 f"{root}/libexec/devcontainer-compose/resources/build-info.json",
             )
-        )
-        require_nonempty_regular_member(
-            archive,
-            f"{root}/libexec/devcontainer-compose/LICENSE",
-        )
-        require_nonempty_regular_member(
-            archive,
-            f"{root}/libexec/devcontainer-compose/config.toml",
-        )
-        native_compose_root = f"{root}/libexec/devcontainer-compose"
-        native_resolved = read_json_member(
-            archive,
-            f"{native_compose_root}/resources/Package.resolved",
-        )
-        native_go_modules = read_text_member(
-            archive,
-            f"{native_compose_root}/resources/go-modules.txt",
-        )
-        native_notices = read_text_member(
-            archive,
-            f"{native_compose_root}/THIRD-PARTY-NOTICES.txt",
-        )
-        native_sbom = read_json_member(
-            archive,
-            f"{native_compose_root}/resources/container-compose.spdx.json",
-        )
-        require_native_compose_legal_inventory(
-            native_sbom,
-            native_notices,
-            native_resolved,
-            native_go_modules,
-        )
-        for support_file in (
-            "CHANGELOG.md",
-            "LICENSE.txt",
-            "README.md",
-            "ThirdPartyNotices.txt",
-            "dist/spec-node/devContainersSpecCLI.js",
-            "package.json",
-            "scripts/updateUID.Dockerfile",
-        ):
+            require_native_compose_build_info(
+                read_json_member(
+                    archive,
+                    f"{root}/libexec/devcontainer-compose/resources/build-info.json",
+                )
+            )
             require_nonempty_regular_member(
                 archive,
-                f"{root}/share/devcontainer/reference-cli/{support_file}",
+                f"{root}/libexec/devcontainer-compose/LICENSE",
             )
+            require_nonempty_regular_member(
+                archive,
+                f"{root}/libexec/devcontainer-compose/config.toml",
+            )
+            native_compose_root = f"{root}/libexec/devcontainer-compose"
+            native_resolved = read_json_member(
+                archive,
+                f"{native_compose_root}/resources/Package.resolved",
+            )
+            native_go_modules = read_text_member(
+                archive,
+                f"{native_compose_root}/resources/go-modules.txt",
+            )
+            native_notices = read_text_member(
+                archive,
+                f"{native_compose_root}/THIRD-PARTY-NOTICES.txt",
+            )
+            native_sbom = read_json_member(
+                archive,
+                f"{native_compose_root}/resources/container-compose.spdx.json",
+            )
+            require_native_compose_legal_inventory(
+                native_sbom,
+                native_notices,
+                native_resolved,
+                native_go_modules,
+            )
+            for support_file in (
+                "CHANGELOG.md",
+                "LICENSE.txt",
+                "README.md",
+                "ThirdPartyNotices.txt",
+                "dist/spec-node/devContainersSpecCLI.js",
+                "package.json",
+                "scripts/updateUID.Dockerfile",
+            ):
+                require_nonempty_regular_member(
+                    archive,
+                    f"{root}/share/devcontainer/reference-cli/{support_file}",
+                )
 
         metadata_root = f"{root}/share/devcontainer"
         for legal_file in (
@@ -586,19 +666,22 @@ def verify_archive(
         build_info = read_json_member(archive, f"{metadata_root}/build-info.json")
         require_build_info(build_info, version, lane, commit)
         sbom = read_json_member(archive, f"{metadata_root}/devcontainer.spdx.json")
-        compose_member = archive.extractfile(
-            f"{root}/libexec/devcontainer-compose/bin/compose"
-        )
-        if compose_member is None:
-            raise ValueError("bundled container-compose executable cannot be read")
-        require_sbom(
-            sbom,
-            version,
-            commit,
-            source_date_epoch,
-            dependencies,
-            {"container-compose": hashlib.sha256(compose_member.read()).hexdigest()},
-        )
+        if candidate_name in by_name:
+            require_sbom(sbom, version, commit, source_date_epoch, dependencies, runtime_packages=runtime_packages)
+        else:
+            compose_member = archive.extractfile(
+                f"{root}/libexec/devcontainer-compose/bin/compose"
+            )
+            if compose_member is None:
+                raise ValueError("bundled container-compose executable cannot be read")
+            require_sbom(
+                sbom,
+                version,
+                commit,
+                source_date_epoch,
+                dependencies,
+                {"container-compose": hashlib.sha256(compose_member.read()).hexdigest()},
+            )
         notices = read_text_member(
             archive,
             f"{metadata_root}/THIRD-PARTY-NOTICES.txt",
@@ -665,6 +748,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
             commit,
             args.require_notarization,
             dependencies,
+            hashlib.sha256(args.resolved.read_bytes()).hexdigest(),
         )
     except (OSError, tarfile.TarError, ValueError) as error:
         raise SystemExit(str(error)) from error

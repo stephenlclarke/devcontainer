@@ -17,12 +17,35 @@
 import DevContainerCore
 import DevContainerModel
 import DevContainerState
+import DevContainerTestStorage
 import DevContainerTestSupport
 import Foundation
 import Testing
 
 @Suite(.serialized)
 struct CoreBehaviorTests {
+    @Test
+    func `native Compose is the default and upgrades the legacy provider spelling`() throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("config.toml")
+        #expect(DevContainerConfiguration(socket: "/test.sock").composeProvider == .containerCompose)
+        #expect(try DevContainerRuntimeSelectionResolver.resolve(
+            environment: [:], configuration: path.path
+        ).composeProvider == .containerCompose)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        for backend in ["stock", "container-compose"] {
+            try Data("backend = \"\(backend)\"\n".utf8).write(to: path)
+            #expect(try DevContainerRuntimeSelectionResolver.resolve(
+                environment: [:], configuration: path.path
+            ).composeProvider == .containerCompose)
+        }
+        try Data("[compose]\nprovider = \"docker\"\n".utf8).write(to: path)
+        #expect(try DevContainerRuntimeSelectionResolver.resolve(
+            environment: [:], configuration: path.path
+        ).composeProvider == .containerCompose)
+    }
+
     @Test
     func `configuration round trips and rejects invalid values`() throws {
         let directory = temporaryDirectory()
@@ -61,6 +84,7 @@ struct CoreBehaviorTests {
             defaultSocket: "default.sock"
         )
         #expect(defaults == DevContainerConfiguration(socket: "default.sock"))
+        #expect(defaults.composeProvider == .containerCompose)
 
         try FileManager.default.createDirectory(
             at: directory,
@@ -223,6 +247,31 @@ struct CoreBehaviorTests {
                 configuration: path.path,
                 containerExecutable: "relative-container"
             )
+        }
+    }
+
+    @Test(arguments: ["false", "False", "true", "True"])
+    func `complete Docker Compose service identity is imported without changing wire labels`(oneoff: String) throws {
+        let docker = "com.docker.compose."
+        let native = "com.apple.container.compose."
+        let labels = [docker + "project": "example", docker + "service": "database", docker + "oneoff": oneoff]
+        let imported = try RuntimeLabels.importDockerComposeServiceLabels(labels)
+        #expect(imported[native + "version"] == "1")
+        #expect(imported[native + "project"] == "example")
+        #expect(imported[native + "service"] == "database")
+        #expect(imported[native + "oneoff"] == oneoff.lowercased())
+        #expect(try RuntimeLabels.projectComposeLabels(imported)[docker + "oneoff"] == oneoff)
+        for key in labels.keys {
+            var partial = labels
+            partial.removeValue(forKey: key)
+            #expect(try RuntimeLabels.importDockerComposeServiceLabels(partial) == partial)
+        }
+        for key in ["version", "project", "service", "oneoff"] {
+            var conflicting = labels
+            conflicting[native + key] = "conflict"
+            #expect(throws: DevContainerError.self) {
+                try RuntimeLabels.importDockerComposeServiceLabels(conflicting)
+            }
         }
     }
 
@@ -488,7 +537,7 @@ struct CoreBehaviorTests {
     }
 
     private func temporaryDirectory() -> URL {
-        FileManager.default.temporaryDirectory
+        TestStorage.temporaryDirectory
             .appendingPathComponent("devcontainer-core-\(UUID().uuidString)", isDirectory: true)
     }
 }

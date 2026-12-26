@@ -36,18 +36,24 @@ private struct RequestedImagePlatform: Decodable {
 
 extension AppleContainerRuntime {
     func containerRecord(
-        _ value: ContainerResource.ContainerSnapshot
+        _ value: ContainerResource.ContainerSnapshot,
+        configurationDigest: String? = nil
     ) throws -> AppleContainerRecord {
         let configuration = value.configuration
         let process = configuration.initProcess
         let labels = configuration.labels
         let id = value.id
-        return AppleContainerRecord(
+        return try AppleContainerRecord(
             id: id,
             dockerID: labels[Self.dockerIDLabel] ?? id,
             spec: ContainerSpec(
                 name: id,
-                image: configuration.image.reference,
+                image: Self.composeImageReference(
+                    observed: configuration.image.reference,
+                    descriptorDigest: configuration.image.descriptor.digest,
+                    labels: labels,
+                    configurationDigest: configurationDigest
+                ),
                 command: process.executable.isEmpty
                     ? process.arguments
                     : [process.executable] + process.arguments,
@@ -65,7 +71,14 @@ extension AppleContainerRuntime {
                 privileged: false,
                 initProcess: configuration.useInit,
                 capabilitiesToAdd: configuration.capAdd,
-                capabilitiesToDrop: configuration.capDrop
+                capabilitiesToDrop: configuration.capDrop,
+                healthcheck: Self.composeHealthPolicy(labels: labels),
+                dns: configuration.dns.map {
+                    RuntimeDNSConfiguration(
+                        nameservers: $0.nameservers, searchDomains: $0.searchDomains, options: $0.options
+                    )
+                },
+                executionSettings: AppleContainerExecutionSettings.observed(configuration)
             ),
             state: value.status.rawValue,
             createdAt: configuration.creationDate,
@@ -81,14 +94,14 @@ extension AppleContainerRuntime {
             Dictionary(
                 uniqueKeysWithValues: attachments.compactMap { attachment in
                     attachment.ipv4Address.map {
-                        (attachment.network, $0.address.description)
+                        (attachment.network, $0.description)
                     }
                 }
             )
         #else
             Dictionary(
                 uniqueKeysWithValues: attachments.map { attachment in
-                    (attachment.network, attachment.ipv4Address.address.description)
+                    (attachment.network, attachment.ipv4Address.description)
                 }
             )
         #endif
@@ -125,7 +138,9 @@ extension AppleContainerRuntime {
         }
     }
 
-    func containerRecord(_ value: [String: Any]) throws -> AppleContainerRecord {
+    func containerRecord(
+        _ value: [String: Any], configurationDigest: String? = nil
+    ) throws -> AppleContainerRecord {
         guard
             let id = value["id"] as? String,
             let configuration = value["configuration"] as? [String: Any]
@@ -136,14 +151,19 @@ extension AppleContainerRuntime {
         let labels = configuration["labels"] as? [String: String] ?? [:]
         let creationDate = Self.date(configuration["creationDate"]) ?? Date(timeIntervalSince1970: 0)
         let dockerID = labels[Self.dockerIDLabel] ?? id
+        var spec = Self.observedContainerSpec(id: id, configuration: configuration, labels: labels)
+        let image = configuration["image"] as? [String: Any]
+        spec.image = try Self.composeImageReference(
+            observed: spec.image,
+            descriptorDigest: (image?["descriptor"] as? [String: Any])?["digest"] as? String,
+            labels: labels,
+            configurationDigest: configurationDigest
+        )
+        spec.healthcheck = try Self.composeHealthPolicy(labels: labels)
         return AppleContainerRecord(
             id: id,
             dockerID: dockerID,
-            spec: Self.observedContainerSpec(
-                id: id,
-                configuration: configuration,
-                labels: labels
-            ),
+            spec: spec,
             state: status?["state"] as? String ?? "unknown",
             createdAt: creationDate,
             startedAt: Self.date(status?["startedDate"]),
@@ -152,6 +172,19 @@ extension AppleContainerRuntime {
                 .flatMap(Int32.init(exactly:)),
             networkAddresses: Self.networkAddresses(status)
         )
+    }
+
+    static func matchingContainerMetadata(
+        _ metadata: [String: RuntimeContainerMetadata], observed: [DevContainerModel.ContainerSnapshot]
+    ) -> [String: RuntimeContainerMetadata] {
+        observed.reduce(into: [:]) { result, snapshot in
+            let id = snapshot.runtimeID.rawValue
+            if let item = metadata[id], sameContainerIncarnation(
+                metadataCreatedAt: item.createdAt, observedCreatedAt: snapshot.createdAt
+            ) {
+                result[id] = item
+            }
+        }
     }
 
     func requestedContainer(for record: AppleContainerRecord) -> RequestedContainer? {
@@ -214,11 +247,18 @@ extension AppleContainerRuntime {
         )
     }
 
+    func discardContainerState(snapshot: DevContainerModel.ContainerSnapshot) -> AppleContainerIO? {
+        discardContainerState(
+            id: snapshot.runtimeID.rawValue, dockerID: snapshot.dockerID.rawValue, name: snapshot.spec.name
+        )
+    }
+
+    @discardableResult
     func discardContainerState(
         id: String,
         dockerID: String,
         name: String? = nil
-    ) {
+    ) -> AppleContainerIO? {
         requestedContainers.removeValue(forKey: id)
         requestedContainers.removeValue(forKey: dockerID)
         if let name {
@@ -238,6 +278,11 @@ extension AppleContainerRuntime {
         containerExitTasks.removeValue(forKey: id)?.cancel()
         containerExitRegistrations.removeValue(forKey: id)
         containerExits.removeValue(forKey: id)
+        let channel = containerIO.removeValue(forKey: id)
+        if let channel {
+            scheduleContainerIOClosure(id: id, channel: channel)
+        }
+        return channel
     }
 
     static func containerState(
@@ -270,7 +315,7 @@ extension AppleContainerRuntime {
             image: (configuration["image"] as? [String: Any])?["reference"] as? String ?? "",
             command: executable.isEmpty ? arguments : [executable] + arguments,
             environment: environmentDictionary(process["environment"] as? [String] ?? []),
-            labels: labels,
+            labels: labels.filter { $0.key != NativeTerminalLauncher.label },
             workingDirectory: process["workingDirectory"] as? String,
             user: user(process["user"]),
             hostname: configuration["hostname"] as? String,
@@ -283,7 +328,15 @@ extension AppleContainerRuntime {
             initProcess: configuration["useInit"] as? Bool ?? false,
             capabilitiesToAdd: configuration["capAdd"] as? [String] ?? [],
             capabilitiesToDrop: configuration["capDrop"] as? [String] ?? [],
-            securityOptions: securityOptions(configuration)
+            securityOptions: securityOptions(configuration),
+            dns: (configuration["dns"] as? [String: Any]).map {
+                RuntimeDNSConfiguration(
+                    nameservers: $0["nameservers"] as? [String] ?? [],
+                    searchDomains: $0["searchDomains"] as? [String] ?? [],
+                    options: $0["options"] as? [String] ?? []
+                )
+            },
+            executionSettings: AppleContainerExecutionSettings.observed(configuration)
         )
     }
 
@@ -292,7 +345,29 @@ extension AppleContainerRuntime {
         observed: ContainerSpec
     ) -> ContainerSpec {
         var spec = requested
+        if var settings = requested.executionSettings {
+            if settings.stopSignal == nil {
+                settings.stopSignal = observed.executionSettings?.stopSignal
+            }
+            spec.executionSettings = settings
+        } else {
+            spec.executionSettings = observed.executionSettings
+        }
+        if requested.dns == nil {
+            spec.dns = observed.dns
+        }
+        if observed.labels[composeHealthPolicyLabel] != nil {
+            spec.healthcheck = observed.healthcheck
+        }
+        if observed.labels[composeImageReferenceLabel] != nil {
+            // containerRecord already proved this alias against the native
+            // descriptor; older adopted metadata must not erase its spelling.
+            spec.image = observed.image
+        }
         spec.environment = observed.environment
+        for key in requested.removedEnvironmentKeys ?? [] {
+            spec.environment.removeValue(forKey: key)
+        }
         spec.environment.merge(requested.environment) { _, requestedValue in
             requestedValue
         }
@@ -302,7 +377,8 @@ extension AppleContainerRuntime {
         if requested.hostname?.isEmpty ?? true {
             spec.hostname = observed.hostname
         }
-        spec.labels.merge(observed.labels) { _, observedValue in observedValue }
+        let observedLabels = observed.labels.filter { $0.key != NativeTerminalLauncher.label }
+        spec.labels.merge(observedLabels) { _, observedValue in observedValue }
         return spec
     }
 
@@ -331,9 +407,17 @@ extension AppleContainerRuntime {
             observed: observed.spec
         )
         snapshot.dockerID = metadata.dockerID
-        snapshot.imageID = metadata.imageID
+        if let proven = observed.spec.labels[Self.composeImageReferenceLabel],
+           Self.validImageDigest(proven), observed.spec.image == proven
+        {
+            snapshot.imageID = proven
+        } else {
+            snapshot.imageID = metadata.imageID
+        }
         snapshot.createdAt = metadata.createdAt
-        snapshot.startedAt = metadata.startedAt ?? observed.startedAt
+        // A native restart preserves creation identity but replaces the start
+        // generation. Persisted gateway timestamps cannot override runtime truth.
+        snapshot.startedAt = observed.startedAt ?? metadata.startedAt
         if observed.state == .stopped, metadata.startedAt == nil {
             snapshot.state = .created
             snapshot.exitCode = nil

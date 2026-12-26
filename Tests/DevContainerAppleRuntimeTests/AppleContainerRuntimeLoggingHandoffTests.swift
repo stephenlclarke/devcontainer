@@ -8,6 +8,7 @@ import ContainerEngineRuntimeSPI
 import ContainerResource
 @testable import DevContainerAppleRuntime
 import DevContainerModel
+import DevContainerTestStorage
 import Foundation
 import Testing
 
@@ -507,7 +508,7 @@ private final class HandoffRuntimeFixture {
         records: any AppleContainerLoggingRecordClient,
         handoffOverride: (any AppleContainerLoggingHandoffClient)? = nil
     ) throws {
-        root = FileManager.default.temporaryDirectory.appendingPathComponent(
+        root = TestStorage.temporaryDirectory.appendingPathComponent(
             "devcontainer-logging-handoff-\(UUID().uuidString)",
             isDirectory: true
         )
@@ -527,14 +528,16 @@ private final class HandoffRuntimeFixture {
             useDirectProcessAPI: false,
             useDirectContainerAPI: false,
             metadataStore: nil,
-            volumeRoot: root.appendingPathComponent("volumes", isDirectory: true),
+            storageRoots: AppleContainerRuntime.StorageRoots(
+                volumes: root.appendingPathComponent("volumes", isDirectory: true),
+                transfers: root.appendingPathComponent("transfers", isDirectory: true)
+            ),
             clients: AppleContainerRuntime.DirectClients(
                 api: ContainerClient(),
                 inventory: EmptyInventoryClient(),
                 files: EmptyFileClient(),
                 networks: EmptyNetworkClient(),
-                loggingRecords: records,
-                loggingHandoffClientOverride: handoffOverride
+                overrides: .init(logging: .init(records: records, handoff: handoffOverride))
             )
         )
     }

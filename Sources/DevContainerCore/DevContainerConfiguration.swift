@@ -22,6 +22,16 @@ public enum ComposeProviderKind: String, Codable, CaseIterable, Sendable {
     case containerCompose = "container-compose"
 }
 
+public struct DevContainerConfigurationLoadResult: Equatable, Sendable {
+    public let configuration: DevContainerConfiguration
+    public let composeProviderWasExplicit: Bool
+
+    public init(configuration: DevContainerConfiguration, composeProviderWasExplicit: Bool) {
+        self.configuration = configuration
+        self.composeProviderWasExplicit = composeProviderWasExplicit
+    }
+}
+
 public struct DevContainerConfiguration: Codable, Equatable, Sendable {
     public var backend: BackendProvider
     public var composeProvider: ComposeProviderKind
@@ -32,14 +42,14 @@ public struct DevContainerConfiguration: Codable, Equatable, Sendable {
 
     public init(
         backend: BackendProvider = .stock,
-        composeProvider: ComposeProviderKind = .containerCompose,
+        composeProvider: ComposeProviderKind? = nil,
         containerExecutable: String = DevContainerPathDefaults.containerExecutable,
         socket: String,
         stateDatabase: String = DevContainerPathDefaults.stateDatabase,
         strictCompatibility: Bool = true
     ) {
         self.backend = backend
-        self.composeProvider = composeProvider
+        self.composeProvider = composeProvider ?? .containerCompose
         self.containerExecutable = containerExecutable
         self.socket = socket
         self.stateDatabase = stateDatabase
@@ -109,11 +119,7 @@ public enum DevContainerRuntimeSelectionResolver {
         socket: String? = nil,
         stateDatabase: String? = nil
     ) throws -> DevContainerRuntimeSelection {
-        let configurationURL = URL(
-            fileURLWithPath: nonempty(configuration)
-                ?? nonempty(environment["DEVCONTAINER_CONFIG"])
-                ?? defaultConfiguration(environment: environment)
-        )
+        let configurationURL = resolvedConfigurationURL(configuration, environment: environment)
         let stored = try DevContainerConfigurationStore.load(
             from: configurationURL,
             defaultSocket: DevContainerPathDefaults.socket
@@ -234,6 +240,17 @@ public enum DevContainerRuntimeSelectionResolver {
             .path
     }
 
+    private static func resolvedConfigurationURL(
+        _ explicit: String?,
+        environment: [String: String]
+    ) -> URL {
+        URL(
+            fileURLWithPath: nonempty(explicit)
+                ?? nonempty(environment["DEVCONTAINER_CONFIG"])
+                ?? defaultConfiguration(environment: environment)
+        )
+    }
+
     private static func nonempty(_ value: String?) -> String? {
         guard let value, !value.isEmpty else {
             return nil
@@ -255,13 +272,24 @@ public enum DevContainerConfigurationStore {
         from url: URL,
         defaultSocket: String
     ) throws -> DevContainerConfiguration {
+        try loadResult(from: url, defaultSocket: defaultSocket).configuration
+    }
+
+    public static func loadResult(
+        from url: URL,
+        defaultSocket: String
+    ) throws -> DevContainerConfigurationLoadResult {
         guard FileManager.default.fileExists(atPath: url.path) else {
-            return DevContainerConfiguration(socket: defaultSocket)
+            return DevContainerConfigurationLoadResult(
+                configuration: DevContainerConfiguration(socket: defaultSocket),
+                composeProviderWasExplicit: false
+            )
         }
         let text = try String(contentsOf: url, encoding: .utf8)
-        return try configuration(
-            values: parse(text),
-            defaultSocket: defaultSocket
+        let values = try parse(text)
+        return try DevContainerConfigurationLoadResult(
+            configuration: configuration(values: values, defaultSocket: defaultSocket),
+            composeProviderWasExplicit: values["compose.provider"] != nil
         )
     }
 
@@ -389,7 +417,7 @@ public enum DevContainerConfigurationStore {
         [compatibility]
         strict = \(configuration.strictCompatibility ? "true" : "false")
         """
-        try Data((text + "\n").utf8).write(to: url, options: .atomic)
+        try AtomicFile.write(Data((text + "\n").utf8), to: url)
         guard chmod(url.path, S_IRUSR | S_IWUSR) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }

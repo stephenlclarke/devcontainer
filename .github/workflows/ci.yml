@@ -14,6 +14,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  release-inputs:
+    name: Compose release input selection
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify historical and signed pair selection
+        working-directory: Tools/bazel
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: |
+          python3 -m unittest -v \
+            test_prepare_releases.PrepareReleasesTests.test_only_original_legacy_pair_can_omit_separate_provenance \
+            test_prepare_releases.PrepareReleasesTests.test_signed_compose_and_published_q_runtime_layouts_are_distinct
+      - name: Verify all three results are required
+        working-directory: Tools/ci
+        run: python3 -m unittest -v test_workflow_artifacts.WorkflowArtifactTests.test_ci_requires_all_release_input_and_profile_checks
+
   test:
     name: Test and coverage
     runs-on: macos-26
@@ -26,7 +46,9 @@ jobs:
         with:
           fetch-depth: 0
       - name: Install quality tools
-        run: brew install actionlint markdownlint-cli shellcheck swiftformat swiftlint
+        run: brew install actionlint markdownlint-cli shellcheck swiftlint
+      - name: Install pinned SwiftFormat
+        run: bash Tools/ci/install-swiftformat.sh
       - name: Resolve exact dependencies
         run: |
           cp Package.resolved /tmp/devcontainer-Package.resolved
@@ -55,7 +77,7 @@ jobs:
             | jq -e '.Version == "fixture"'
       - name: Upload test logs
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: test-evidence
           path: |
@@ -73,8 +95,7 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       DEVCONTAINER_RUNTIME_PROFILE: stock
-      SWIFT_TEST_ATTEMPTS: "1"
-      SWIFT_TEST_TIMEOUT_SECONDS: "900"
+      SWIFTPM_MIRROR_CONFIG: ${{ github.workspace }}/.swiftpm/configuration/stock-mirrors.json
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -87,21 +108,34 @@ jobs:
           cp Package.resolved /tmp/devcontainer-stock-Package.resolved
           swift package resolve
           cmp /tmp/devcontainer-stock-Package.resolved Package.resolved
-      - name: Test against unmodified Apple packages
-        run: make swift-test
+      - name: Test stock-facing SDK and Apple Containerization
+        env:
+          SWIFT_TEST_ATTEMPTS: "1"
+          SWIFT_TEST_TIMEOUT_SECONDS: "300"
+          SWIFT_TEST_ACCEPT_SIGNAL_13: "0"
+        run: make test
       - name: Smoke test stock-profile products
         run: |
           .build/debug/devcontainer version --format json | jq -e '.version'
           .build/debug/devcontainer-engine --help | grep 'Apple container'
+      - name: Upload stock test logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: stock-test-evidence
+          path: .build/swift-test.log
+          include-hidden-files: true
+          if-no-files-found: ignore
 
   validate:
     name: Validate
     if: always()
-    needs: [test, stock-test]
+    needs: [test, stock-test, release-inputs]
     runs-on: ubuntu-latest
     steps:
       - name: Require successful validation
         env:
           STOCK_RESULT: ${{ needs.stock-test.result }}
           TEST_RESULT: ${{ needs.test.result }}
-        run: test "$TEST_RESULT" = success && test "$STOCK_RESULT" = success
+          INPUT_RESULT: ${{ needs.release-inputs.result }}
+        run: test "$TEST_RESULT" = success && test "$STOCK_RESULT" = success && test "$INPUT_RESULT" = success

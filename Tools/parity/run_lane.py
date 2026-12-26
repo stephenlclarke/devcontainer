@@ -7,9 +7,14 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import importlib.util
+import ipaddress
 import json
 import os
 import platform
+import pwd
+import secrets
 import shlex
 import shutil
 import signal
@@ -36,16 +41,200 @@ from parity_lib import (
     load_manifest,
     parse_observations,
 )
+from engine_fixture_routes import (
+    ENGINE_FIXTURE_ROUTES,
+    validate_engine_fixture_routes,
+)
+from feature_cache_diagnostic import prepare_d05_feature_cache, verify_d05_feature_cache
 
 
 FIXTURE_WORKSPACE_MARKER = ".devcontainer-parity-workspace-root"
 FIXTURE_WORKSPACE_MARKER_CONTENT = "devcontainer parity workspace root v1\n"
+FINALIZED_SCRATCH = Path("/Volumes/SSD/cf/finalized-admission")
+FINALIZED_RETAINED = Path(pwd.getpwuid(os.getuid()).pw_dir) / "Library/Application Support/ContainerFamily/retained/devcontainer/finalized-admissions"
+ACCOUNT_HOME = Path(pwd.getpwuid(os.getuid()).pw_dir)
+WORKFLOW_RETAINED = ACCOUNT_HOME / "Library/Application Support/ContainerFamily/retained/workflow"
+NATIVE_CANDIDATE_FIXTURES = frozenset({"C03-compose-resources", "D05-features", "E07-init-attachment"})
+
+
+def finalized_selection(args: argparse.Namespace) -> dict[str, Any] | None:
+    """Require one complete, explicit signed-package selection."""
+
+    candidate_invocation = getattr(args, "candidate_invocation", None)
+    fields = ("finalized_directory", "finalization_provenance_sha256", "finalization_state")
+    if candidate_invocation is not None:
+        if any(getattr(args, field, None) is not None for field in fields):
+            raise ParityError("candidate and finalized package selections are mutually exclusive")
+        return None
+    fields = (*fields, "expected_source_commit")
+    values = {field: getattr(args, field, None) for field in fields}
+    if any(value is not None for value in values.values()) and not all(value is not None for value in values.values()):
+        raise ParityError("all four finalized package inputs are required together")
+    return values if all(value is not None for value in values.values()) else None
+
+
+def candidate_selection(args: argparse.Namespace) -> dict[str, Any] | None:
+    """Select one prepared stock candidate for bounded native diagnostics only."""
+    invocation = getattr(args, "candidate_invocation", None)
+    if invocation is None:
+        return None
+    if not isinstance(invocation, str) or not invocation or len(invocation) > 128:
+        raise ParityError("candidate invocation must be a non-empty retained identifier")
+    source_commit = getattr(args, "expected_source_commit", None)
+    if not isinstance(source_commit, str) or len(source_commit) != 40 or any(
+            character not in "0123456789abcdef" for character in source_commit):
+        raise ParityError("candidate diagnostics require the exact lowercase product source commit")
+    if getattr(args, "lane", None) == "docker":
+        raise ParityError("unsigned candidate diagnostics are native-only")
+    finalized_fields = ("finalized_directory", "finalization_provenance_sha256", "finalization_state")
+    if any(getattr(args, field, None) is not None for field in finalized_fields):
+        raise ParityError("candidate and finalized package selections are mutually exclusive")
+    return {"candidate_invocation": invocation,
+            "expected_source_commit": getattr(args, "expected_source_commit", None)}
+
+
+def validate_candidate_fixture_set(selected: set[str]) -> None:
+    """Reject an unsigned candidate invocation outside the bounded fixture set."""
+    if not selected or not selected.issubset(NATIVE_CANDIDATE_FIXTURES):
+        raise ParityError("unsigned candidate runner accepts only selected C03, D05 or E07 diagnostics")
+
+
+def validate_d05_cache_selection(state: str, lane: str, selected: set[str],
+                                 package_admitted: bool) -> None:
+    """Restrict warmup to one D05 run against an admitted native package."""
+    if state not in {"cold", "warm"}:
+        raise ParityError("D05 cache state must be cold or warm")
+    if state == "warm" and (
+            lane not in {"apple-stock", "container-compose"}
+            or not package_admitted or selected != {"D05-features"}):
+        raise ParityError("D05 warm-cache mode requires only D05-features on an admitted native package")
+
+
+def validate_init_io_trace_selection(enabled: bool, lane: str, selected: set[str],
+                                     package_admitted: bool) -> None:
+    """Restrict init-I/O tracing to one admitted native E07 diagnostic."""
+    if enabled and (
+            lane not in {"apple-stock", "container-compose"}
+            or not package_admitted or selected != {"E07-init-attachment"}):
+        raise ParityError("init-I/O tracing requires only E07 on an admitted native diagnostic")
+
+
+def validate_attachment_generation_selection(generations: int, lane: str, selected: set[str],
+                                            candidate_admitted: bool) -> None:
+    """Allow extended E07 restarts only in the native unsigned-candidate diagnostic."""
+    if type(generations) is not int or generations not in {2, 8}:
+        raise ParityError("attachment generations must be 2 or 8")
+    if generations == 8 and (
+            lane not in {"apple-stock", "container-compose"}
+            or not candidate_admitted or selected != {"E07-init-attachment"}):
+        raise ParityError("eight attachment generations require only E07 on a native candidate diagnostic")
+
+
+def init_io_trace_environment(source: Mapping[str, str], enabled: bool) -> dict[str, str]:
+    """Set trace only from the explicit E07 diagnostic option."""
+    result = dict(source)
+    result.pop("DEVCONTAINER_TRACE_INIT_IO", None)
+    if enabled:
+        result["DEVCONTAINER_TRACE_INIT_IO"] = "1"
+    return result
+
+
+def load_candidate_admitter(repository: Path):
+    """Load the exact source checkout's retained candidate admission helper."""
+    path = repository / "Tools/bazel/prepare_candidate.py"
+    bazel = repository / "Tools/bazel"
+    if str(bazel) not in sys.path:
+        sys.path.insert(0, str(bazel))
+    spec = importlib.util.spec_from_file_location("parity_candidate_admission", path)
+    if spec is None or spec.loader is None:
+        raise ParityError("candidate package admission helper is unavailable")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    if Path(module.__file__).resolve() != path.resolve(strict=True):
+        raise ParityError("candidate admission helper resolved outside the selected source checkout")
+    return module
+
+
+def load_finalized_admitter(repository: Path):
+    """Load the maintained release admission by its selected repository path."""
+
+    path = repository / "Tools/release/prepare_finalized_package.py"
+    spec = importlib.util.spec_from_file_location("parity_finalized_admission", path)
+    if spec is None or spec.loader is None:
+        raise ParityError("finalized package admission helper is unavailable")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.admit_finalized_package
+
+
+def file_sha256(path: Path) -> str:
+    """Bind an explicitly selected provider executable to its exact bytes."""
+
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+PARITY_HARNESS = (
+    "Tools/parity/run_lane.py", "Tools/parity/run_vscode.py",
+    "Tools/parity/feature_cache_diagnostic.py",
+    "Tools/parity/compare_results.py", "Tools/parity/parity_lib.py",
+    "Tools/parity/engine_fixture_routes.py", "Tools/parity/owned_guest_fixture.py",
+    "Tools/parity/e04_build_readiness.py",
+    "Tools/parity/run_engine_fixture.py", "Tools/parity/docker_api.py",
+    "Tools/parity/vscode-driver-extension/extension.js",
+    "Tools/parity/vscode-driver-extension/package.json",
+    "Tools/release/prepare_finalized_package.py",
+    "Tools/testing/guest_runtime.py", "Tools/testing/guest_fixture.py",
+    "Tools/testing/released_engine.py",
+    "Tools/testing/service_journal.py", "Tools/testing/service_switch.py",
+    "Tools/testing/case_evidence.py", "Tools/testing/host_runtime.py",
+    "Tools/testing/lifecycle_probe.py", "Tools/testing/exec_probe.py",
+    "Tools/testing/archive_probe.py", "Tools/testing/network_volume_probe.py",
+    "Tools/testing/build_fixture.py", "Tools/testing/build_runtime.py",
+    "Tools/testing/fault_probe.py", "Tools/testing/attachment_probe.py",
+    "Tools/testing/foreground_probe.py", "Tools/testing/initial_terminal_probe.py",
+    "Tools/testing/compose_foreground_probe.py", "Tools/testing/compose_terminal_probe.py",
+    "Tools/testing/json_file_oracle.py", "Tools/testing/private_keychain.py",
+    "Tools/testing/engine_probe.py", "Tools/bazel/prepare_guest_images.py",
+    "Tools/bazel/prepare_releases.py", "Tools/bazel/release_inputs.py",
+    "Tools/bazel/oci_image_layout.py", "Tools/testing/build_images.py",
+    "Tools/testing/build_probe.py", "Tools/testing/runtime_services.py",
+    "Tools/testing/runtime_probe.py", "Tools/testing/background_items.py",
+    "Tools/testing/devcontainer_candidate.py",
+    "Tools/testing/devcontainer_build_reference.py",
+    "Tools/testing/devcontainer_compose_reference.py",
+    "Tools/testing/devcontainer_dependencies_reference.py",
+    "Tools/testing/devcontainer_features_reference.py",
+    "Tools/testing/devcontainer_lifecycle_reference.py",
+    "Tools/testing/devcontainer_ports_reference.py",
+    "Tools/testing/devcontainer_reference.py",
+    "Tools/testing/devcontainer_resources_reference.py",
+    "Tools/testing/devcontainer_reuse_reference.py",
+    "Tools/testing/devcontainer_users_reference.py",
+)
+
+
+def parity_harness_sha256(repository: Path) -> str:
+    """Bind the same C04/V01 runner and comparison sources in every lane."""
+
+    digest = hashlib.sha256()
+    for relative in PARITY_HARNESS:
+        digest.update(relative.encode("utf-8") + b"\0")
+        digest.update(bytes.fromhex(file_sha256(repository / relative)))
+    return digest.hexdigest()
 
 
 class LaneRunner:
     """Owns lane processes, commands, evidence, and deterministic cleanup."""
 
-    def __init__(self, lane: str, repository: Path, evidence_root: Path) -> None:
+    def __init__(self, lane: str, repository: Path, evidence_root: Path,
+                 selection: dict[str, Any] | None = None,
+                 candidate: dict[str, Any] | None = None,
+                 d05_cache_state: str = "cold", trace_init_io: bool = False,
+                 attachment_generations: int = 2) -> None:
         self.lane = lane
         self.repository = repository
         self.output = evidence_root / lane
@@ -67,12 +256,189 @@ class LaneRunner:
         self.node_package_runner = shutil.which("npx")
         self.engine: subprocess.Popen[bytes] | None = None
         self.engine_log: Any | None = None
+        self.builder_name: str | None = None
+        self.builder_container_ids: set[str] = set()
+        self.docker_builder_identity: dict[str, str] | None = None
         self.cleanup_differences: list[str] = []
         self.baseline_projects: set[str] = set()
         self.baseline_runtime_containers: set[str] = set()
         self.socket_root: Path | None = None
         self.environment = safe_environment(os.environ)
+        self.harness_repository = Path(__file__).resolve().parents[2]
+        self.finalized_selection = selection
+        self.candidate_selection = candidate
+        self.d05_cache_state = d05_cache_state
+        self.trace_init_io = trace_init_io
+        self.attachment_generations = attachment_generations
+        if selection is not None and candidate is not None:
+            raise ParityError("candidate and finalized package selections are mutually exclusive")
+        self.finalized: dict[str, Any] | None = None
+        self.finalized_identity: dict[str, Any] | None = None
+        self.candidate: dict[str, Any] | None = None
+        self.candidate_identity: dict[str, Any] | None = None
+        self.provider_paths: dict[str, str] = {}
+        self.provider_hashes: dict[str, str] = {}
+        self.harness_sha256: str | None = None
         self.configure_runtime_path()
+
+    def admit_finalized(self) -> None:
+        """Authenticate the shared stock package before any native runtime starts."""
+
+        if self.finalized_selection is None:
+            return
+        self.harness_sha256 = parity_harness_sha256(getattr(self, "harness_repository", self.repository))
+        if self.lane != "docker":
+            names = ("DEVCONTAINER_CONTAINER_BIN", "DEVCONTAINER_COMPOSE_BIN") if self.lane == "container-compose" else ("DEVCONTAINER_CONTAINER_BIN",)
+            for name in names:
+                value = os.environ.get(name)
+                path = Path(value) if value else None
+                if path is None or not path.is_absolute() or not path.is_file() or not os.access(path, os.X_OK) or path.resolve() != path:
+                    raise ParityError(f"finalized native lane requires an exact qualified {name}")
+                self.provider_paths[name] = str(path)
+                self.provider_hashes[name] = file_sha256(path)
+        self.readmit_finalized(first=True)
+
+    def readmit_finalized(self, *, first: bool = False) -> None:
+        """Reject changed signed inputs or provider binaries after the fixture."""
+
+        if self.finalized_selection is None:
+            return
+        if self.harness_sha256 != parity_harness_sha256(getattr(self, "harness_repository", self.repository)):
+            raise ParityError("parity harness changed during finalized package run")
+        for name, expected in self.provider_hashes.items():
+            if os.environ.get(name) != self.provider_paths[name] or file_sha256(Path(self.provider_paths[name])) != expected:
+                raise ParityError(f"qualified provider changed during parity: {name}")
+        selection = self.finalized_selection
+        try:
+            admission = load_finalized_admitter(self.repository)(
+                repository=self.repository.resolve(),
+                finalized=selection["finalized_directory"],
+                trusted_provenance_sha256=selection["finalization_provenance_sha256"],
+                expected_source_commit=selection["expected_source_commit"],
+                provider_lane="apple-stock" if self.lane == "docker" else self.lane,
+                state=selection["finalization_state"],
+                scratch_root=FINALIZED_SCRATCH,
+                retained_root=FINALIZED_RETAINED,
+                evidence_root=FINALIZED_RETAINED / "signature-evidence",
+            )
+        except (OSError, ValueError) as error:
+            raise ParityError(f"finalized package admission failed: {error}") from error
+        if admission.get("scope") != "finalized-native-package-runtime-input" or admission.get("runtimeProfile") != "stock":
+            raise ParityError("finalized package has an unsupported runtime scope")
+        identity = {key: admission[key] for key in (
+            "scope", "kind", "sourceCommit", "runtimeProfile", "candidateReceiptSHA256",
+            "finalizationProvenanceSHA256", "trustedStateSHA256", "archiveSHA256", "archiveSize",
+            "preparationSHA256", "inventorySHA256", "productionBinarySHA256", "signatureInventorySHA256",
+        )}
+        identity["referenceRuntimeFiles"] = admission["referenceRuntime"]["files"]
+        if first:
+            self.finalized = admission
+            self.finalized_identity = identity
+        elif identity != self.finalized_identity:
+            raise ParityError("finalized package identity changed during parity")
+
+    def admit_candidate(self) -> None:
+        """Admit one unsigned schema-2 stock candidate for native diagnostics."""
+        if getattr(self, "candidate_selection", None) is None:
+            return
+        if self.lane == "docker":
+            raise ParityError("unsigned candidate diagnostics are native-only")
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        status = subprocess.check_output(
+            ["git", "status", "--porcelain", "--untracked-files=all"],
+            cwd=self.repository, text=True)
+        if head != self.candidate_selection["expected_source_commit"] or status:
+            raise ParityError("candidate product checkout is not clean at its exact source commit")
+        self.harness_sha256 = parity_harness_sha256(self.harness_repository)
+        names = ("DEVCONTAINER_CONTAINER_BIN", "DEVCONTAINER_COMPOSE_BIN") if self.lane == "container-compose" else ("DEVCONTAINER_CONTAINER_BIN",)
+        for name in names:
+            value = os.environ.get(name)
+            path = Path(value) if value else None
+            if path is None or not path.is_absolute() or not path.is_file() or not os.access(path, os.X_OK) or path.resolve() != path:
+                raise ParityError(f"candidate native lane requires an exact qualified {name}")
+            self.provider_paths[name] = str(path)
+            self.provider_hashes[name] = file_sha256(path)
+        self.readmit_candidate(first=True)
+
+    def readmit_candidate(self, *, first: bool = False) -> None:
+        """Re-authenticate retained candidate contents and selected providers."""
+        if getattr(self, "candidate_selection", None) is None:
+            return
+        if self.lane == "docker":
+            raise ParityError("unsigned candidate diagnostics are native-only")
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repository, text=True).strip()
+        status = subprocess.check_output(
+            ["git", "status", "--porcelain", "--untracked-files=all"],
+            cwd=self.repository, text=True)
+        if head != self.candidate_selection["expected_source_commit"] or status:
+            raise ParityError("candidate product checkout changed from its exact clean source commit")
+        if self.harness_sha256 != parity_harness_sha256(getattr(self, "harness_repository", self.repository)):
+            raise ParityError("parity harness changed during candidate run")
+        for name, expected in self.provider_hashes.items():
+            if os.environ.get(name) != self.provider_paths[name] or file_sha256(Path(self.provider_paths[name])) != expected:
+                raise ParityError(f"qualified provider changed during parity: {name}")
+        try:
+            admission_module = load_candidate_admitter(self.repository)
+            invocation = self.candidate_selection["candidate_invocation"]
+            receipt, _asset = admission_module.retained_candidate(
+                WORKFLOW_RETAINED / "bazel-evidence.sqlite",
+                invocation, "devcontainer")
+            if (receipt.get("schemaVersion") != 2 or receipt.get("runtimeProfile") != "stock"
+                    or receipt.get("commit") != self.candidate_selection.get("expected_source_commit")):
+                raise ValueError("candidate must be a schema-2 stock package from the exact product source")
+            admission = admission_module.admit_candidate(
+                WORKFLOW_RETAINED,
+                invocation, "stock", "devcontainer")
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise ParityError(f"unsigned candidate admission failed: {error}") from error
+        if admission.get("scope") != "local-candidate-integration-only" or admission.get("sourceCommit") != self.candidate_selection.get("expected_source_commit"):
+            raise ParityError("candidate admission returned an unsupported native scope or source")
+        identity = {key: admission[key] for key in (
+            "scope", "candidateInvocation", "sourceCommit", "runtimeProfile", "assetSHA256",
+            "preparationSHA256", "inventorySHA256", "dependencyLockSHA256", "executables",
+            "terminalLaunchers", "goSDKLicenseSHA256")}
+        identity["candidateReceiptSHA256"] = hashlib.sha256(
+            admission_module.canonical(receipt).encode()).hexdigest()
+        identity["referenceRuntime"] = receipt["referenceRuntime"]
+        if first:
+            self.candidate = admission
+            self.candidate_identity = identity
+        elif identity != self.candidate_identity:
+            raise ParityError("unsigned candidate identity changed during parity")
+
+    def package_executable(self, name: str) -> str:
+        """Select an admitted signed executable or the development build."""
+
+        if getattr(self, "finalized_selection", None) is not None:
+            if self.finalized is None:
+                raise ParityError("finalized package was not admitted")
+            return self.finalized["executables"][name]
+        if getattr(self, "candidate_selection", None) is not None:
+            if self.candidate is None:
+                raise ParityError("unsigned candidate was not admitted")
+            return self.candidate["executables"][name]
+        return str(self.repository / ".build" / "debug" / name)
+
+    def provider_executable(self, name: str, fallback: str) -> str:
+        """Keep the qualified external provider separate from the package adapter."""
+
+        return getattr(self, "provider_paths", {}).get(name) or os.environ.get(name) or fallback
+
+    def devcontainers_command(self) -> list[str]:
+        """Use the signed installation-owned Node and pinned CLI in release mode."""
+
+        if (getattr(self, "finalized_selection", None) is not None or
+                getattr(self, "candidate_selection", None) is not None) and self.lane != "docker":
+            return [self.package_executable("devcontainer")]
+        return [self.node_package_runner, "--yes", f"@devcontainers/cli@{self.cli_version}"]
+
+    def lifecycle_backend_arguments(self) -> list[str]:
+        """Select the explicit Docker backend only when the CLI owns backend selection."""
+
+        if self.lane != "docker" and (self.finalized_selection is not None
+                                      or getattr(self, "candidate_selection", None) is not None):
+            return []
+        return ["--docker-path", self.devcontainer_docker]
 
     def configure_runtime_path(self) -> None:
         """Prefer explicitly selected provider binaries throughout the lane."""
@@ -98,18 +464,14 @@ class LaneRunner:
     def run(self) -> int:
         if self.lane not in LANES:
             raise ParityError(f"unknown lane {self.lane!r}")
-        if not self.docker or not os.access(self.docker, os.X_OK):
-            if self.lane == "docker":
-                raise ParityError("Docker oracle CLI is required")
-            raise ParityError(
-                "project-owned devcontainer-docker adapter is required"
-            )
-        if not self.node_package_runner:
+        try:
+            validate_engine_fixture_routes(self.manifest)
+        except ValueError as error:
+            raise ParityError(f"engine fixture route preflight failed: {error}") from error
+        if not self.node_package_runner and (self.lane == "docker" or (
+                self.finalized_selection is None and getattr(self, "candidate_selection", None) is None)):
             raise ParityError("npx is required for the pinned @devcontainers/cli")
 
-        if self.output.exists():
-            shutil.rmtree(self.output)
-        self.output.mkdir(parents=True)
         fixtures = implemented_fixtures(self.repository, self.manifest)
         fixtures = [
             fixture
@@ -137,29 +499,157 @@ class LaneRunner:
                 for fixture in fixtures
                 if fixture.identifier in selected
             ]
-        if self.lane != "docker":
-            self.start_engine()
-        else:
+        if getattr(self, "candidate_selection", None) is not None:
+            validate_candidate_fixture_set(selected)
+        validate_d05_cache_selection(
+            getattr(self, "d05_cache_state", "cold"), self.lane, selected,
+            self.finalized_selection is not None or getattr(self, "candidate_selection", None) is not None)
+        package_admitted = self.finalized_selection is not None or getattr(self, "candidate_selection", None) is not None
+        validate_init_io_trace_selection(
+            getattr(self, "trace_init_io", False), self.lane, selected, package_admitted)
+        validate_attachment_generation_selection(
+            getattr(self, "attachment_generations", 2), self.lane, selected,
+            getattr(self, "candidate_selection", None) is not None)
+        self.environment = init_io_trace_environment(
+            getattr(self, "environment", dict(os.environ)), getattr(self, "trace_init_io", False))
+
+        self.admit_finalized()
+        self.admit_candidate()
+        if not self.docker or (not package_admitted and self.lane != "docker" and not os.access(self.docker, os.X_OK)):
+            if self.lane == "docker":
+                raise ParityError("Docker oracle CLI is required")
+            raise ParityError(
+                "project-owned devcontainer-docker adapter is required"
+            )
+        owned_fixtures = [fixture for fixture in fixtures
+                          if ENGINE_FIXTURE_ROUTES.get(fixture.identifier) == "owned_guest"
+                          or (self.lane != "docker" and selected == {"E06-network-volume"}
+                              and fixture.identifier == "E06-network-volume")]
+        native_e04_builder = (self.lane != "docker" and self.finalized_identity is not None
+                              and self.finalized_identity.get("runtimeProfile") == "stock"
+                              and any(fixture.identifier == "E04-image-build" for fixture in fixtures))
+        # Selection and provisioning are distinct: D05/C03 must preserve the
+        # pre-start builder image even when no E04 readiness worker is requested.
+        native_builder_inputs = (self.lane != "docker" and package_admitted and any(
+            fixture.identifier in {"E04-image-build", "C03-compose-resources", "D02-dockerfile-config",
+                                   "D03-users-environment", "D05-features"} for fixture in fixtures))
+        native_d05_cache_preparation = (
+            self.lane != "docker" and getattr(self, "d05_cache_state", "cold") == "warm"
+            and selected == {"D05-features"})
+        native_c03_provider_preparation = (
+            self.lane != "docker" and selected == {"C03-compose-resources"})
+        native_guest_preparation = (owned_fixtures or native_e04_builder
+                                    or native_d05_cache_preparation or native_c03_provider_preparation)
+        if native_guest_preparation:
+            from owned_guest_fixture import OwnedGuestFixtureRunner, _retained_root, admit_guest_inputs
+
+            retained = _retained_root(self)
+            self._owned_guest_inputs = admit_guest_inputs(
+                self.repository, self.lane, retained, builder=native_builder_inputs)
+            self._owned_guest_runner = OwnedGuestFixtureRunner(
+                self, owned_fixtures, admitted_inputs=self._owned_guest_inputs,
+                fixture_selection=tuple(fixture.identifier for fixture in fixtures),
+                builder_required=native_e04_builder,
+                provider_required=(native_d05_cache_preparation or native_c03_provider_preparation),
+                attachment_generations=getattr(self, "attachment_generations", 2))
+        if self.output.exists():
+            shutil.rmtree(self.output)
+        self.output.mkdir(parents=True)
+        native_preparation_failed = False
+        e04_readiness_failed = False
+        if self.lane == "docker":
             self.configure_docker_oracle()
+        elif native_guest_preparation:
+            try:
+                self._owned_guest_runner.prepare_native_provider()
+                if native_e04_builder:
+                    self._owned_guest_runner.prepare_native_builder()
+            except (OSError, ValueError, RuntimeError, ParityError,
+                    subprocess.SubprocessError, TimeoutError) as error:
+                native_preparation_failed = True
+                self.cleanup_differences.append(f"owned guest input preparation failed: {error}")
+                self._preserve_engine_on_uncertain_guest_cleanup = True
+                self._owned_guest_runner.preparation_error = str(error)
+        if self.lane != "docker" and not native_preparation_failed:
+            self.start_engine()
+
+        if native_guest_preparation and not native_preparation_failed:
+            try:
+                self._owned_guest_runner.attach_endpoint()
+                if self.lane == "docker":
+                    self._owned_guest_runner.prepare()
+                elif native_e04_builder:
+                    self._owned_guest_runner.prepare_native_builder_readiness()
+            except (OSError, ValueError, RuntimeError, ParityError,
+                    subprocess.SubprocessError, TimeoutError) as error:
+                self.cleanup_differences.append(f"owned guest input preparation failed: {error}")
+                self._preserve_engine_on_uncertain_guest_cleanup = True
+                self._owned_guest_runner.preparation_error = str(error)
+                if native_e04_builder:
+                    native_preparation_failed = True
 
         results: list[dict[str, Any]] = []
+        component_terminal_only = (
+            len(selected) == 1
+            and next(iter(selected)) in {"E13-compose-signals", "E14-compose-terminal-size"}
+            and len(fixtures) == 1
+            and fixtures[0].identifier == next(iter(selected))
+        )
         try:
-            self.configure_devcontainer_client()
-            if self.lane != "docker" and any(
-                fixture.runner == "feature-test" for fixture in fixtures
-            ):
-                self.prepare_candidate_reference_cli()
-            if self.lane == "docker":
-                self.prepare_builder()
-            atomic_json(self.output / "fingerprint.json", self.fingerprint())
-            self.capture_runtime_state_baseline()
-            for fixture in fixtures:
-                results.append(self.run_fixture(fixture))
+            if native_preparation_failed:
+                results = [{"id": fixture.identifier, "status": "failed", "durationSeconds": 0.0,
+                            "observations": {}, "differences": [],
+                            "diagnostic": "native guest provisioning failed before Engine startup"}
+                           for fixture in fixtures]
+            else:
+                self.configure_devcontainer_client()
+                if self.lane != "docker" and not package_admitted and any(
+                    fixture.runner == "feature-test" for fixture in fixtures
+                ):
+                    self.prepare_candidate_reference_cli()
+                if self.lane == "docker" and not component_terminal_only:
+                    self.prepare_builder()
+                if self.lane == "docker" and any(fixture.identifier == "E04-image-build" for fixture in fixtures):
+                    from e04_build_readiness import docker_readiness
+                    socket_value = self.environment.get("DOCKER_HOST", "")
+                    if not socket_value.startswith("unix://"):
+                        raise ParityError("Docker E04 readiness requires the selected Unix Engine endpoint")
+                    try:
+                        docker_readiness(self.docker, self.repository, self.environment,
+                                         Path(socket_value.removeprefix("unix://")),
+                                         self.output / "e04-build-readiness.json")
+                    except (OSError, ValueError, RuntimeError, ParityError,
+                            subprocess.SubprocessError, TimeoutError) as error:
+                        e04_readiness_failed = True
+                        self.cleanup_differences.append(f"Docker E04 builder readiness failed: {error}")
+                self.capture_runtime_state_baseline()
+                atomic_json(self.output / "fingerprint.json", self.fingerprint())
+                if e04_readiness_failed:
+                    results = [{"id": fixture.identifier, "status": "failed", "durationSeconds": 0.0,
+                                "observations": {}, "differences": [],
+                                "diagnostic": "Docker builder readiness failed before fixture timing"}
+                               for fixture in fixtures]
+                else:
+                    for fixture in fixtures:
+                        results.append(self.run_fixture(fixture))
         finally:
             try:
+                if getattr(self, "_owned_guest_runner", None) is not None:
+                    try:
+                        self._owned_guest_runner.cleanup()
+                    except (OSError, ValueError, RuntimeError, ParityError,
+                            subprocess.SubprocessError, TimeoutError) as error:
+                        self.cleanup_differences.append(f"owned guest lane cleanup failed: {error}")
+                        self._preserve_engine_on_uncertain_guest_cleanup = True
+                self.stop_builder()
                 self.check_runtime_state_cleanup()
             finally:
-                self.stop_engine()
+                try:
+                    if not getattr(self, "_preserve_engine_on_uncertain_guest_cleanup", False):
+                        self.stop_engine()
+                finally:
+                    self.readmit_finalized()
+                    self.readmit_candidate()
 
         success = (
             all(result["status"] == "passed" for result in results)
@@ -172,6 +662,28 @@ class LaneRunner:
             "fixtures": results,
             "cleanupDifferences": self.cleanup_differences,
         }
+        if getattr(self, "finalized_identity", None) is not None:
+            payload["finalizedPackage"] = self.finalized_identity
+            payload["providerBinarySHA256"] = self.provider_hashes
+            payload["parityHarnessSHA256"] = self.harness_sha256
+        if getattr(self, "candidate_identity", None) is not None:
+            payload["unsignedCandidate"] = self.candidate_identity
+            payload["providerBinarySHA256"] = self.provider_hashes
+            payload["parityHarnessSHA256"] = self.harness_sha256
+        if getattr(self, "d05_cache_state", "cold") == "warm":
+            payload["d05CacheState"] = "warm"
+            payload["d05FeatureCacheDiagnostic"] = getattr(
+                self, "d05_feature_cache_diagnostic",
+                {"status": "not_comparable", "performanceComparisonEligible": False,
+                 "reason": "D05 functional fixture did not complete"})
+        if getattr(self, "trace_init_io", False):
+            payload["operatorInputs"] = {"traceInitIO": True, "timingClassification": "diagnostic-only"}
+        if getattr(self, "attachment_generations", 2) == 8:
+            payload["operatorInputs"] = {
+                **payload.get("operatorInputs", {}),
+                "attachmentGenerations": 8,
+                "timingClassification": "diagnostic-only",
+            }
         atomic_json(self.output / "results.json", payload)
         write_junit(
             self.output / "junit.xml",
@@ -184,8 +696,8 @@ class LaneRunner:
     def start_engine(self) -> None:
         if platform.system() != "Darwin" or platform.machine() != "arm64":
             raise ParityError("Apple lanes require an arm64 Mac")
-        engine = self.repository / ".build" / "debug" / "devcontainer-engine"
-        if not engine.is_file():
+        engine = Path(self.package_executable("devcontainer-engine"))
+        if self.finalized_selection is None and not engine.is_file():
             run_checked(
                 ["swift", "build", "--disable-automatic-resolution"],
                 cwd=self.repository,
@@ -198,9 +710,7 @@ class LaneRunner:
         self.socket_root = create_socket_root()
         socket_path = self.socket_root / "engine.sock"
         state_path = self.runtime_root / "state.sqlite"
-        container = os.environ.get("DEVCONTAINER_CONTAINER_BIN") or shutil.which(
-            "container"
-        )
+        container = self.provider_executable("DEVCONTAINER_CONTAINER_BIN", shutil.which("container") or "")
         if not container:
             raise ParityError("Apple container CLI is required")
         self.engine_log = (self.output / "engine.log").open("wb")
@@ -228,6 +738,9 @@ class LaneRunner:
         self.environment["DEVCONTAINER_STATE"] = str(state_path)
         self.environment["DEVCONTAINER_CONFIG"] = str(
             self.runtime_root / "missing-config.toml"
+        )
+        self.environment["DEVCONTAINER_BACKEND"] = (
+            "container-compose" if self.lane == "container-compose" else "stock"
         )
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
@@ -343,25 +856,251 @@ class LaneRunner:
     def prepare_builder(self) -> None:
         if self.lane != "docker":
             raise ParityError("Buildx is restricted to the Docker oracle lane")
-        self.environment["BUILDX_BUILDER"] = "default"
+        self.prepare_docker_builder()
+
+    def docker_builder_resource(self, kind: str, name: str) -> dict[str, Any] | None:
+        """Inspect one exact Docker builder resource without listing unrelated resources."""
+
+        result = subprocess.run(
+            [self.docker, kind, "inspect", name, "--format", "{{json .}}"],
+            cwd=self.repository, env=self.environment, capture_output=True,
+            text=True, check=False, timeout=30,
+        )
+        if result.returncode != 0:
+            if "no such" in result.stderr.lower() or "not found" in result.stderr.lower():
+                return None
+            raise ParityError(f"cannot inspect exact Docker builder {kind}: {result.stderr.strip()}")
+        try:
+            value = json.loads(result.stdout)
+        except json.JSONDecodeError as error:
+            raise ParityError(f"invalid exact Docker builder {kind} inspection") from error
+        if not isinstance(value, dict):
+            raise ParityError(f"invalid exact Docker builder {kind} inspection")
+        return value
+
+    @staticmethod
+    def require_docker_builder_ownership(container: dict[str, Any] | None,
+                                         volume: dict[str, Any] | None,
+                                         identity: dict[str, str]) -> None:
+        """Match one owned builder container to its named local cache volume."""
+
+        if container is not None and (
+                container.get("Name") != f"/{identity['containerName']}"
+                or not isinstance(container.get("Config"), dict)
+                or container["Config"].get("Image") != identity["image"]
+                or not isinstance(container.get("Id"), str)
+                or ("containerID" in identity and container["Id"] != identity["containerID"])
+                or not isinstance(container.get("Mounts"), list)
+                or not any(isinstance(mount, dict)
+                           and mount.get("Type") == "volume"
+                           and mount.get("Name") == identity["volumeName"]
+                           and mount.get("Destination") == "/var/lib/buildkit"
+                           for mount in container.get("Mounts", []))):
+            raise ParityError("Docker builder container ownership changed before cleanup")
+        if volume is not None and (
+                volume.get("Name") != identity["volumeName"]
+                or volume.get("Driver") != "local"
+                or not isinstance(volume.get("CreatedAt"), str)
+                or not volume["CreatedAt"]
+                or ("volumeCreatedAt" in identity
+                    and volume["CreatedAt"] != identity["volumeCreatedAt"])):
+            raise ParityError("Docker builder volume ownership changed before cleanup")
+
+    def prepare_docker_builder(self) -> None:
+        """Create a fresh BuildKit cache owned by this Docker parity campaign."""
+
+        pins = self.manifest["referencePins"]["docker"]
+        name = f"devcontainer-parity-docker-{secrets.token_hex(12)}"
+        container_name = f"buildx_buildkit_{name}0"
+        volume_name = f"{container_name}_state"
+        config = Path(self.environment["DOCKER_CONFIG"]) / "buildx" / "instances" / name
+        if (config.exists() or config.is_symlink()
+                or self.docker_builder_resource("container", container_name) is not None
+                or self.docker_builder_resource("volume", volume_name) is not None):
+            raise ParityError("fresh Docker builder name already has resources")
+        self.builder_name = name
+        self.docker_builder_identity = {
+            "name": name, "containerName": container_name, "volumeName": volume_name,
+            "image": pins["buildKitImage"], "version": pins["buildKitVersion"],
+            "cacheScope": "fresh-campaign-docker-container",
+        }
+        atomic_json(self.output / "buildx-ownership-intent.json", self.docker_builder_identity)
+        create = subprocess.run(
+            [self.docker, "buildx", "create", "--name", name, "--driver", "docker-container",
+             "--driver-opt", f"image={pins['buildKitImage']}",
+             "--driver-opt", "restart-policy=no"],
+            cwd=self.repository, env=self.environment, capture_output=True,
+            text=True, check=False, timeout=120,
+        )
+        (self.output / "buildx-create.log").write_text(create.stdout + create.stderr, encoding="utf-8")
+        if create.returncode != 0 or create.stdout.strip() != name:
+            raise ParityError("cannot create exact fresh Docker BuildKit builder")
+        self.environment["BUILDX_BUILDER"] = name
         bootstrap = subprocess.run(
-            [self.docker, "buildx", "inspect", "--bootstrap", "default"],
+            [self.docker, "buildx", "inspect", "--bootstrap", name],
+            cwd=self.repository, env=self.environment, capture_output=True,
+            text=True, check=False, timeout=300,
+        )
+        (self.output / "buildx-bootstrap.log").write_text(
+            bootstrap.stdout + bootstrap.stderr, encoding="utf-8")
+        reported_versions = [line.partition(":")[2].strip()
+                             for line in bootstrap.stdout.splitlines()
+                             if line.startswith("BuildKit version:")]
+        if bootstrap.returncode != 0 or reported_versions != [pins["buildKitVersion"]]:
+            raise ParityError("fresh Docker BuildKit builder did not report its pinned version")
+        container = self.docker_builder_resource("container", container_name)
+        volume = self.docker_builder_resource("volume", volume_name)
+        self.require_docker_builder_ownership(container, volume, self.docker_builder_identity)
+        if container is None or volume is None:
+            raise ParityError("fresh Docker builder container, image or cache volume differs")
+        self.builder_container_ids = {container["Id"]}
+        self.docker_builder_identity["containerID"] = container["Id"]
+        self.docker_builder_identity["volumeCreatedAt"] = volume["CreatedAt"]
+        atomic_json(self.output / "buildx-ownership.json", self.docker_builder_identity)
+
+    def stop_builder(self) -> None:
+        if self.builder_name is None or not self.docker:
+            return
+        if getattr(self, "lane", None) == "docker":
+            self.stop_docker_builder()
+            return
+        builder_name = self.builder_name
+        result = subprocess.run(
+            [self.docker, "buildx", "rm", "--force", self.builder_name],
             cwd=self.repository,
             env=self.environment,
             capture_output=True,
             text=True,
             check=False,
-            timeout=300,
+            timeout=120,
         )
-        (self.output / "buildx-bootstrap.log").write_text(
-            bootstrap.stdout + bootstrap.stderr,
+        (self.output / "buildx-remove.log").write_text(
+            result.stdout + result.stderr,
             encoding="utf-8",
         )
-        if bootstrap.returncode != 0:
-            raise ParityError(
-                "Docker daemon-integrated BuildKit did not become ready: "
-                f"{bootstrap.stderr.strip()}"
+        if result.returncode != 0:
+            self.cleanup_differences.append(
+                f"buildx rm for {builder_name} exited {result.returncode}: "
+                f"{result.stderr.strip()}"
             )
+
+        remaining = set(self.builder_container_ids)
+        deadline = time.monotonic() + 15
+        while remaining and time.monotonic() < deadline:
+            try:
+                remaining &= self.docker_container_inventory()
+            except ParityError as error:
+                self.cleanup_differences.append(str(error))
+                break
+            if remaining:
+                time.sleep(0.2)
+        if remaining:
+            identifiers = sorted(remaining)
+            cleanup = subprocess.run(
+                [self.docker, "rm", "-f", *identifiers],
+                cwd=self.repository,
+                env=self.environment,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=120,
+            )
+            diagnostic = (
+                "isolated buildx builder leaked container(s): "
+                + ", ".join(identifiers)
+            )
+            if cleanup.returncode != 0:
+                diagnostic += (
+                    f"; exact cleanup exited {cleanup.returncode}: "
+                    f"{cleanup.stderr.strip()}"
+                )
+            self.cleanup_differences.append(diagnostic)
+        self.builder_name = None
+        self.builder_container_ids = set()
+
+    def stop_docker_builder(self) -> None:
+        """Remove only the nonce-bound builder and its exact cache volume."""
+
+        identity = self.docker_builder_identity
+        if identity is None or self.builder_name != identity["name"]:
+            self.cleanup_differences.append("Docker builder ownership intent is missing")
+            return
+        container_name = identity["containerName"]
+        volume_name = identity["volumeName"]
+        cleanup = {"builder": dict(identity), "status": "uncertain"}
+        try:
+            container = self.docker_builder_resource("container", container_name)
+            volume = self.docker_builder_resource("volume", volume_name)
+            self.require_docker_builder_ownership(container, volume, identity)
+            config = Path(self.environment["DOCKER_CONFIG"]) / "buildx" / "instances" / identity["name"]
+            if config.exists() or config.is_symlink():
+                result = subprocess.run(
+                    [self.docker, "buildx", "rm", "--force", identity["name"]],
+                    cwd=self.repository, env=self.environment, capture_output=True,
+                    text=True, check=False, timeout=120,
+                )
+                (self.output / "buildx-remove.log").write_text(
+                    result.stdout + result.stderr, encoding="utf-8")
+                if result.returncode != 0:
+                    raise ParityError("exact Docker buildx rm failed")
+            if container is not None and self.docker_builder_resource("container", container_name) is not None:
+                result = subprocess.run(
+                    [self.docker, "rm", "-f", container["Id"]],
+                    cwd=self.repository, env=self.environment, capture_output=True,
+                    text=True, check=False, timeout=120,
+                )
+                if result.returncode != 0:
+                    raise ParityError("exact Docker builder container removal failed")
+            current_volume = self.docker_builder_resource("volume", volume_name)
+            if volume is not None and current_volume is not None:
+                self.require_docker_builder_ownership(None, current_volume, identity)
+                result = subprocess.run(
+                    [self.docker, "volume", "rm", volume_name],
+                    cwd=self.repository, env=self.environment, capture_output=True,
+                    text=True, check=False, timeout=120,
+                )
+                if result.returncode != 0:
+                    raise ParityError("exact Docker builder cache volume removal failed")
+            if (self.docker_builder_resource("container", container_name) is not None
+                    or self.docker_builder_resource("volume", volume_name) is not None
+                    or config.exists() or config.is_symlink()):
+                raise ParityError("exact Docker builder or cache volume survived cleanup")
+        except (OSError, ParityError, subprocess.TimeoutExpired) as error:
+            self.cleanup_differences.append(f"Docker builder cleanup is uncertain: {error}")
+            cleanup["reason"] = str(error)
+            atomic_json(self.output / "buildx-cleanup.json", cleanup)
+            return
+        cleanup["status"] = "restored"
+        cleanup["containerAbsent"] = True
+        cleanup["volumeAbsent"] = True
+        cleanup["configAbsent"] = True
+        atomic_json(self.output / "buildx-cleanup.json", cleanup)
+        self.builder_name = None
+        self.builder_container_ids = set()
+        self.docker_builder_identity = None
+
+    def docker_container_inventory(self) -> set[str]:
+        """Return the exact container IDs visible through the selected lane."""
+
+        result = subprocess.run(
+            [self.docker, "ps", "-aq"],
+            cwd=self.repository,
+            env=self.environment,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        if result.returncode != 0:
+            raise ParityError(
+                "cannot inventory parity containers: "
+                f"{result.stderr.strip()}"
+            )
+        return {
+            value.strip()
+            for value in result.stdout.splitlines()
+            if value.strip()
+        }
 
     def check_runtime_state_cleanup(self) -> None:
         """Require Apple lanes to leave no durable project/container ownership."""
@@ -476,12 +1215,7 @@ class LaneRunner:
 
     def fingerprint(self) -> dict[str, Any]:
         commands: dict[str, Sequence[str]] = {
-            "devcontainers": [
-                self.node_package_runner,
-                "--yes",
-                f"@devcontainers/cli@{self.cli_version}",
-                "--version",
-            ],
+            "devcontainers": [*self.devcontainers_command(), "--version"],
         }
         if self.lane == "docker":
             commands["docker"] = [
@@ -500,7 +1234,7 @@ class LaneRunner:
                 "--version",
             ]
         if self.lane != "docker":
-            container = os.environ.get("DEVCONTAINER_CONTAINER_BIN") or "container"
+            container = self.provider_executable("DEVCONTAINER_CONTAINER_BIN", "container")
             commands["container"] = [
                 container,
                 "system",
@@ -510,7 +1244,7 @@ class LaneRunner:
             ]
         if self.lane != "docker":
             commands["containerCompose"] = [
-                os.environ.get("DEVCONTAINER_COMPOSE_BIN", "container-compose"),
+                self.provider_executable("DEVCONTAINER_COMPOSE_BIN", "container-compose"),
                 "version",
                 "--format",
                 "json",
@@ -522,6 +1256,16 @@ class LaneRunner:
             "devcontainersReference": self.cli_reference,
             "commands": {},
         }
+        if getattr(self, "finalized_identity", None) is not None:
+            fingerprints["finalizedPackage"] = self.finalized_identity
+            fingerprints["providerBinarySHA256"] = self.provider_hashes
+            fingerprints["parityHarnessSHA256"] = self.harness_sha256
+        if getattr(self, "candidate_identity", None) is not None:
+            fingerprints["unsignedCandidate"] = self.candidate_identity
+            fingerprints["providerBinarySHA256"] = self.provider_hashes
+            fingerprints["parityHarnessSHA256"] = self.harness_sha256
+        if self.lane == "docker" and getattr(self, "docker_builder_identity", None) is not None:
+            fingerprints["dockerBuildKit"] = dict(self.docker_builder_identity)
         for name, command in commands.items():
             result = subprocess.run(
                 command,
@@ -558,7 +1302,8 @@ class LaneRunner:
             fingerprints["containerDistribution"] = distribution
             if (
                 distribution != "apple"
-                and os.environ.get("DEVCONTAINER_ALLOW_CUSTOM_STOCK") != "1"
+                and (self.finalized_selection is not None or getattr(self, "candidate_selection", None) is not None
+                     or os.environ.get("DEVCONTAINER_ALLOW_CUSTOM_STOCK") != "1")
             ):
                 raise ParityError(
                     "apple-stock lane requires Apple's stock distribution; "
@@ -575,7 +1320,28 @@ class LaneRunner:
             return self.run_feature_test_fixture(fixture, raw)
         workspace_root, workspace = self.create_fixture_workspace(fixture)
         runtime_fixture = replace(fixture, directory=workspace)
+        d05_cache_warmup = None
+        d05_cache_warmup_error = None
+        d05_cache_evidence = self.output / "d05-feature-cache"
+        warm_d05 = (getattr(self, "d05_cache_state", "cold") == "warm"
+                    and fixture.identifier == "D05-features")
+        if warm_d05:
+            identity = getattr(self, "finalized_identity", None) or getattr(self, "candidate_identity", None)
+            if identity is None:
+                raise ParityError("D05 warm-cache mode requires an admitted native package")
+            try:
+                d05_cache_warmup = prepare_d05_feature_cache(
+                    lane=self.lane, fixture_id=fixture.identifier, workspace=workspace,
+                    backend_arguments=self.lifecycle_backend_arguments(),
+                    candidate_identity=identity, evidence_dir=d05_cache_evidence,
+                    invoke=lambda argv, timeout: self.devcontainer(list(argv), timeout=timeout))
+            except Exception as error:
+                d05_cache_warmup_error = type(error).__name__
+        functional_started_monotonic_ns = time.monotonic_ns() if warm_d05 else None
         started = time.monotonic()
+        cache_verification_seconds = 0.0
+        up_stdout: str | bytes = ""
+        up_stderr: str | bytes = ""
         status = "failed"
         observations: dict[str, str] = {}
         differences: list[str] = []
@@ -586,8 +1352,7 @@ class LaneRunner:
                     "up",
                     "--workspace-folder",
                     str(runtime_fixture.directory),
-                    "--docker-path",
-                    self.devcontainer_docker,
+                    *self.lifecycle_backend_arguments(),
                     "--remove-existing-container",
                     "--log-level",
                     "info",
@@ -596,6 +1361,7 @@ class LaneRunner:
                 ],
                 timeout=1800,
             )
+            up_stdout, up_stderr = up.stdout, up.stderr
             (raw / "up.stdout").write_text(up.stdout, encoding="utf-8")
             (raw / "up.stderr").write_text(up.stderr, encoding="utf-8")
             if up.returncode != 0:
@@ -633,8 +1399,41 @@ class LaneRunner:
             status = "passed"
         except (OSError, ParityError, subprocess.TimeoutExpired) as error:
             diagnostic = str(error)
+            if warm_d05 and isinstance(error, subprocess.TimeoutExpired):
+                up_stdout = error.stdout or ""
+                up_stderr = error.stderr or ""
         finally:
             cleanup = self.cleanup_fixture(runtime_fixture)
+            if warm_d05:
+                verify_started = time.monotonic()
+                if d05_cache_warmup_error is not None:
+                    self.d05_feature_cache_diagnostic = {
+                        "status": "not_comparable", "performanceComparisonEligible": False,
+                        "reason": f"cache warmup failed: {d05_cache_warmup_error}",
+                    }
+                else:
+                    try:
+                        identity = getattr(self, "finalized_identity", None) or getattr(self, "candidate_identity", None)
+                        verification = verify_d05_feature_cache(
+                            lane=self.lane, fixture_id=fixture.identifier, workspace=workspace,
+                            candidate_identity=identity, warmup_receipt=d05_cache_warmup,
+                            functional_started_monotonic_ns=functional_started_monotonic_ns,
+                            up_stdout=up_stdout, up_stderr=up_stderr,
+                            evidence_dir=d05_cache_evidence)
+                        self.d05_feature_cache_diagnostic = {
+                            "status": verification["status"],
+                            "performanceComparisonEligible": verification["performanceComparisonEligible"],
+                            "reason": verification["reason"],
+                            "warmupReceiptSHA256": verification["warmupReceiptSHA256"],
+                            "cacheVerificationSHA256": hashlib.sha256(
+                                (d05_cache_evidence / "cache-verification.json").read_bytes()).hexdigest(),
+                        }
+                    except Exception as error:
+                        self.d05_feature_cache_diagnostic = {
+                            "status": "not_comparable", "performanceComparisonEligible": False,
+                            "reason": f"cache verification failed: {type(error).__name__}",
+                        }
+                cache_verification_seconds = time.monotonic() - verify_started
             workspace_cleanup = self.cleanup_fixture_workspace(workspace_root)
             if workspace_cleanup:
                 cleanup = f"{cleanup}{workspace_cleanup}"
@@ -645,7 +1444,7 @@ class LaneRunner:
         return {
             "id": fixture.identifier,
             "status": status,
-            "durationSeconds": round(time.monotonic() - started, 3),
+            "durationSeconds": round(time.monotonic() - started - cache_verification_seconds, 3),
             "observations": observations,
             "differences": differences,
             "diagnostic": diagnostic,
@@ -906,8 +1705,7 @@ class LaneRunner:
                         "up",
                         "--workspace-folder",
                         str(fixture.directory),
-                        "--docker-path",
-                        self.devcontainer_docker,
+                        *self.lifecycle_backend_arguments(),
                         "--remove-existing-container",
                         "--frozen-lockfile",
                         "--log-level",
@@ -1010,8 +1808,7 @@ class LaneRunner:
                 "up",
                 "--workspace-folder",
                 str(fixture.directory),
-                "--docker-path",
-                self.devcontainer_docker,
+                *self.lifecycle_backend_arguments(),
                 "--log-level",
                 "info",
                 "--log-format",
@@ -1047,8 +1844,7 @@ class LaneRunner:
                 "up",
                 "--workspace-folder",
                 str(fixture.directory),
-                "--docker-path",
-                self.devcontainer_docker,
+                *self.lifecycle_backend_arguments(),
                 "--remove-existing-container",
                 "--log-level",
                 "info",
@@ -1241,10 +2037,7 @@ class LaneRunner:
         if self.lane != "docker":
             container_inventory = subprocess.run(
                 [
-                    os.environ.get(
-                        "DEVCONTAINER_CONTAINER_BIN",
-                        shutil.which("container") or "container",
-                    ),
+                    self.provider_executable("DEVCONTAINER_CONTAINER_BIN", shutil.which("container") or "container"),
                     "list",
                     "--all",
                     "--format",
@@ -1374,9 +2167,8 @@ class LaneRunner:
         if self.lane == "container-compose":
             environment["DEVCONTAINER_BACKEND"] = "container-compose"
             environment["DEVCONTAINER_COMPOSE_PROVIDER"] = "container-compose"
-            environment["DEVCONTAINER_COMPOSE_BIN"] = os.environ.get(
-                "DEVCONTAINER_COMPOSE_BIN",
-                shutil.which("container-compose") or "container-compose",
+            environment["DEVCONTAINER_COMPOSE_BIN"] = self.provider_executable(
+                "DEVCONTAINER_COMPOSE_BIN", shutil.which("container-compose") or "container-compose"
             )
         return environment
 
@@ -1386,9 +2178,7 @@ class LaneRunner:
         if self.lane == "docker":
             command = [self.docker, "compose"]
         else:
-            command = [
-                str(self.repository / ".build" / "debug" / "devcontainer-compose")
-            ]
+            command = [self.package_executable("devcontainer-compose")]
         return [
             *command,
             "--project-name",
@@ -1398,6 +2188,11 @@ class LaneRunner:
         ]
 
     def run_engine_fixture(self, fixture: Any, raw: Path) -> dict[str, Any]:
+        if ENGINE_FIXTURE_ROUTES.get(fixture.identifier) == "owned_guest":
+            guest_runner = getattr(self, "_owned_guest_runner", None)
+            if guest_runner is None:
+                raise ParityError("owned guest fixture reached execution without admitted lane inputs")
+            return guest_runner.run(fixture, raw)
         started = time.monotonic()
         status = "failed"
         observations: dict[str, str] = {}
@@ -1446,14 +2241,14 @@ class LaneRunner:
         if self.lane == "container-compose":
             environment["DEVCONTAINER_BACKEND"] = "container-compose"
             environment["DEVCONTAINER_COMPOSE_PROVIDER"] = "container-compose"
-            environment["DEVCONTAINER_COMPOSE_BIN"] = os.environ.get(
-                "DEVCONTAINER_COMPOSE_BIN",
-                shutil.which("container-compose") or "container-compose",
+            environment["DEVCONTAINER_COMPOSE_BIN"] = self.provider_executable(
+                "DEVCONTAINER_COMPOSE_BIN", shutil.which("container-compose") or "container-compose"
             )
         command_arguments = list(arguments)
-        if self.lane != "docker" and command_arguments:
+        if (self.lane != "docker" and command_arguments and self.finalized_selection is None
+                and getattr(self, "candidate_selection", None) is None):
             compose_wrapper = (
-                self.repository / ".build" / "debug" / "devcontainer-compose"
+                self.package_executable("devcontainer-compose")
             )
             separator = (
                 command_arguments.index("--")
@@ -1468,12 +2263,7 @@ class LaneRunner:
                 cli_arguments += ["--docker-compose-path", str(compose_wrapper)]
             command_arguments = cli_arguments + payload_arguments
         return subprocess.run(
-            [
-                self.node_package_runner,
-                "--yes",
-                f"@devcontainers/cli@{self.cli_version}",
-                *command_arguments,
-            ],
+            [*self.devcontainers_command(), *command_arguments],
             cwd=self.repository,
             env=environment,
             capture_output=True,
@@ -1531,14 +2321,7 @@ class LaneRunner:
             if self.lane == "docker":
                 compose_command = [self.docker, "compose"]
             else:
-                compose_command = [
-                    str(
-                        self.repository
-                        / ".build"
-                        / "debug"
-                        / "devcontainer-compose"
-                    )
-                ]
+                compose_command = [self.package_executable("devcontainer-compose")]
             down = subprocess.run(
                 [
                     *compose_command,
@@ -1617,18 +2400,28 @@ SAFE_ENVIRONMENT_KEYS = frozenset(
         "CONTAINER_COMPOSE_BUILD_INFO",
         "CONTAINER_COMPOSE_CONTAINER",
         "CONTAINER_HOST",
+        "CONTAINER_INSTALL_ROOT",
         "CONTAINER_INSTALLATION_ROOT",
+        "CONTAINER_LOG_ROOT",
         "CONTAINER_REGISTRY_CONFIG",
         "CONTAINER_RUNTIME_CONFIG",
         "CONTAINER_SERVICE_NAMESPACE",
         "DEVELOPER_DIR",
         "DEVCONTAINER_ALLOW_CUSTOM_STOCK",
+        "DEVCONTAINER_API_DEFINITION_SHA256",
+        "DEVCONTAINER_API_SERVER_SHA256",
+        "DEVCONTAINER_API_SERVICE_PID",
         "DEVCONTAINER_COMPOSE_BIN",
+        "DEVCONTAINER_COMPOSE_PROVIDER_SHA256",
         "DEVCONTAINER_CONTAINER_BIN",
         "DEVCONTAINER_DOCKER_BIN",
+        "DEVCONTAINER_DOCKER_COMPOSE_BIN",
         "DEVCONTAINER_DOCKER_ORACLE_HOST",
+        "DEVCONTAINER_PARITY_RETAINED_ROOT",
+        "DEVCONTAINER_PARITY_GUARD",
         "DEVCONTAINER_PARITY_FIXTURES",
         "DEVCONTAINER_TRACE_PROCESS",
+        "DEVCONTAINER_TRACE_INIT_IO",
         "DOCKER_CERT_PATH",
         "DOCKER_CONFIG",
         "DOCKER_CONTEXT",
@@ -1666,7 +2459,11 @@ def safe_environment(source: Mapping[str, str]) -> dict[str, str]:
 def create_socket_root() -> Path:
     """Create a private root whose candidate engine socket fits Darwin's limit."""
 
-    root = Path(tempfile.mkdtemp(prefix="dc-sock-", dir="/tmp"))
+    socket_parent = Path("/tmp").resolve(strict=True)
+    root = Path(tempfile.mkdtemp(prefix="dc-sock-", dir=str(socket_parent)))
+    if root.resolve(strict=True) != root:
+        shutil.rmtree(root)
+        raise ParityError("compatibility socket root is not canonical")
     socket_path = root / "engine.sock"
     if len(os.fsencode(socket_path)) >= 104:
         shutil.rmtree(root)
@@ -1773,16 +2570,32 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("lane", choices=LANES)
     parser.add_argument("evidence", type=Path)
+    parser.add_argument("--finalized-directory", type=Path)
+    parser.add_argument("--finalization-provenance-sha256")
+    parser.add_argument("--finalization-state", type=Path)
+    parser.add_argument("--expected-source-commit")
+    parser.add_argument("--candidate-invocation",
+                        help="prepared unsigned candidate invocation for native diagnostics only")
+    parser.add_argument("--repository", type=Path,
+                        help="product source checkout used for fixtures and source-bound inputs")
+    parser.add_argument("--d05-cache-state", choices=("cold", "warm"), default="cold",
+                        help="run only the D05 native diagnostic and optionally prepare a warm feature cache")
+    parser.add_argument("--trace-init-io", action="store_true",
+                        help="enable payload-free native init I/O counters for an admitted E07-only diagnostic")
+    parser.add_argument("--attachment-generations", type=int, choices=(2, 8), default=2,
+                        help="run 8 E07 init generations only in a native candidate diagnostic (default: 2)")
     return parser.parse_args()
 
 
 def main() -> int:
     args = parse_args()
-    repository = Path(__file__).resolve().parents[2]
+    repository = args.repository.resolve(strict=True) if args.repository else Path(__file__).resolve().parents[2]
     evidence = args.evidence.resolve()
     try:
         install_cancellation_handlers()
-        return LaneRunner(args.lane, repository, evidence).run()
+        return LaneRunner(args.lane, repository, evidence, finalized_selection(args),
+                          candidate_selection(args), args.d05_cache_state, args.trace_init_io,
+                          args.attachment_generations).run()
     except (OSError, ParityError, subprocess.TimeoutExpired) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

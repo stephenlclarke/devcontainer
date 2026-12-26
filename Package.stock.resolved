@@ -1,5 +1,5 @@
 {
-  "originHash" : "75d31b0004841f4b0ec929c32376683f6fe6c8f12b730afccd1836767ed7fa68",
+  "originHash" : "096e5d9aa6d7b6f7987de62965bec52e870045a7ffd5262be423c7d0967eacee",
   "pins" : [
     {
       "identity" : "async-http-client",
@@ -13,10 +13,9 @@
     {
       "identity" : "container",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/apple/container.git",
+      "location" : "https://github.com/stephenlclarke/container.git",
       "state" : {
-        "revision" : "9a8917ca2da5cd6ba059b9ba5ca5a74892e9bb7d",
-        "version" : "1.4.1"
+        "revision" : "aad0c75555d8ccce45aea01d7e1558eb7dee408e"
       }
     },
     {
@@ -24,7 +23,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/stephenlclarke/container-engine-api.git",
       "state" : {
-        "revision" : "48e44d74d738ca3d24351ba02c4869be1a3e6998"
+        "revision" : "36de2d66d4a1f7eb48c08d94cf1444f93d5f9c77"
       }
     },
     {
@@ -203,8 +202,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-log.git",
       "state" : {
-        "revision" : "3ffafb9722d5d918c614feb496c8789a3b59d222",
-        "version" : "1.15.0"
+        "revision" : "9c6fb14227f55d8f711ce3847dc2f419fb0ecacb",
+        "version" : "1.15.1"
       }
     },
     {
@@ -221,8 +220,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-nio.git",
       "state" : {
-        "revision" : "0b18836bd8b0162e7e17a995a3fbee20ed8f3b2b",
-        "version" : "2.101.3"
+        "revision" : "a931f2c1de8dd49381ce3bf2e279d033f68d8865",
+        "version" : "2.102.0"
       }
     },
     {
@@ -302,8 +301,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-system.git",
       "state" : {
-        "revision" : "50688cacbd41d547e9eb9f7a213542340b7c442b",
-        "version" : "1.7.5"
+        "revision" : "869129b7bf4ecc57b97d0193ad29690ca2134750",
+        "version" : "1.8.1"
       }
     },
     {

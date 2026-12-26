@@ -95,6 +95,17 @@ enum DevContainerComposeCommand {
         let mutationContext = RuntimeRequestContext(
             deadline: Date().addingTimeInterval(mutationTimeout)
         )
+        // Reject a missing selected frontend before recording project ownership.
+        // Never fall back to a different orchestration tool or runtime.
+        try requireExecutable(child.executable)
+        if let version = try await nativeShortVersion(
+            provider: provider, executable: child.executable,
+            arguments: child.arguments, environment: child.environment
+        ) {
+            FileHandle.standardOutput.write(version.standardOutput)
+            FileHandle.standardError.write(version.standardError)
+            return version.exitCode
+        }
         let claim = try await claimIfNeeded(
             envelope: envelope,
             execution: execution,
@@ -170,7 +181,7 @@ enum DevContainerComposeCommand {
         execution: ComposeExecutionEnvironment,
         context: RuntimeRequestContext
     ) async throws {
-        guard let liveVolumes = await liveContainerComposeVolumes(
+        guard let liveVolumes = try await liveContainerComposeVolumes(
             envelope: envelope,
             execution: execution,
             context: context
@@ -191,25 +202,29 @@ enum DevContainerComposeCommand {
         envelope: ComposeCommandEnvelope,
         execution: ComposeExecutionEnvironment,
         context: RuntimeRequestContext
-    ) async -> Set<String>? {
+    ) async throws -> Set<String>? {
         let child = childCommand(
             arguments: envelope.projectArguments + ["volumes", "--quiet"],
             execution: execution
         )
-        let result = try? await RuntimeRequestScope.$context.withValue(context) {
-            try await RuntimeRequestScope.withDeadline {
-                try context.checkActive()
-                return try await executeCaptured(
-                    executable: child.executable,
-                    arguments: child.arguments,
-                    environment: child.environment
-                )
+        let result: CapturedProcessResult
+        do {
+            result = try await RuntimeRequestScope.$context.withValue(context) {
+                try await RuntimeRequestScope.withDeadline {
+                    try context.checkActive()
+                    return try await executeCaptured(
+                        executable: child.executable,
+                        arguments: child.arguments,
+                        environment: child.environment
+                    )
+                }
             }
-        }
-        guard let result, result.exitCode == 0 else {
+        } catch {
+            try Task.checkCancellation()
             return nil
         }
-        guard let output = String(bytes: result.standardOutput, encoding: .utf8) else {
+        try Task.checkCancellation()
+        guard result.exitCode == 0, let output = String(bytes: result.standardOutput, encoding: .utf8) else {
             return nil
         }
         return Set(
@@ -356,6 +371,48 @@ enum DevContainerComposeCommand {
         )
     }
 
+    static func nativeShortVersion(
+        provider: ComposeProviderKind,
+        executable: URL,
+        arguments: [String],
+        environment: [String: String]
+    ) async throws -> CapturedProcessResult? {
+        guard provider == .containerCompose,
+              arguments == ["version", "--short"] || arguments == ["version", "-s"]
+        else {
+            return nil
+        }
+        var result = try await executeCaptured(
+            executable: executable,
+            arguments: ["version", "--format", "json"],
+            environment: environment
+        )
+        guard result.exitCode == 0 else { return result }
+        let probe: ComposeProviderVersion
+        do {
+            probe = try JSONDecoder().decode(
+                ComposeProviderVersion.self,
+                from: result.standardOutput
+            )
+        } catch {
+            throw DevContainerError(
+                .providerProtocolMismatch,
+                message: "invalid native Compose version JSON: \(error)"
+            )
+        }
+        guard probe.source == "stephenlclarke/container-compose",
+              !probe.version.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              probe.version.split(whereSeparator: \.isNewline).count == 1
+        else {
+            throw DevContainerError(.providerProtocolMismatch, message: "invalid native Compose version JSON")
+        }
+        // The upstream CLI compares bare numbers with Docker Compose versions.
+        // Qualify the native version instead of claiming a Docker release: an
+        // unknown vendor version keeps its modern project-name rules enabled.
+        result.standardOutput = Data("container-compose \(probe.version)\n".utf8)
+        return result
+    }
+
     private static func execute(
         executable: URL,
         arguments: [String],
@@ -379,15 +436,32 @@ enum DevContainerComposeCommand {
         environment: [String: String]
     ) async throws -> CapturedProcessResult {
         try requireExecutable(executable)
-        return try await ProcessRunner.captured(
-            executable: executable,
-            arguments: arguments,
-            environment: environment,
-            workingDirectory: URL(
-                fileURLWithPath: FileManager.default.currentDirectoryPath,
-                isDirectory: true
-            )
-        )
+        var context = RuntimeRequestScope.context ?? RuntimeRequestContext()
+        let probeDeadline = Date().addingTimeInterval(30)
+        context.deadline = min(context.deadline ?? probeDeadline, probeDeadline)
+        return try await RuntimeRequestScope.$context.withValue(context) {
+            try await RuntimeRequestScope.withDeadline {
+                let result = try await ProcessRunner.captured(
+                    executable: executable,
+                    arguments: arguments,
+                    environment: environment,
+                    workingDirectory: URL(
+                        fileURLWithPath: FileManager.default.currentDirectoryPath,
+                        isDirectory: true
+                    ),
+                    maximumOutputBytes: 1024 * 1024
+                )
+                guard result.omittedStandardOutputBytes == 0,
+                      result.omittedStandardErrorBytes == 0
+                else {
+                    throw DevContainerError(
+                        .providerProtocolMismatch,
+                        message: "Compose discovery output exceeded the 1 MiB per-stream limit"
+                    )
+                }
+                return result
+            }
+        }
     }
 
     private static func requireExecutable(_ executable: URL) throws {
@@ -445,6 +519,11 @@ private struct ComposeProjectClaim {
 
 private struct ComposeConfiguration: Decodable {
     let name: String
+}
+
+private struct ComposeProviderVersion: Decodable {
+    let version: String
+    let source: String
 }
 
 private struct ComposeChildCommand: Sendable {

@@ -107,8 +107,7 @@ jobs:
           curl --fail --location --silent --show-error \
             "${scanner_url}.asc" --output "${scanner_signature}"
           gpg --homedir "${gpg_home}" --batch \
-            --keyserver hkps://keys.openpgp.org \
-            --recv-keys "${SONAR_SCANNER_GPG_FINGERPRINT}"
+            --import "${GITHUB_WORKSPACE}/.github/keys/sonarsource-public.key"
           actual_fingerprint="$(
             gpg --homedir "${gpg_home}" --batch --with-colons \
               --fingerprint "${SONAR_SCANNER_GPG_FINGERPRINT}" \
@@ -245,7 +244,7 @@ jobs:
 
       - name: Upload coverage evidence
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: sonar-coverage-${{ env.ANALYSIS_REVISION }}
           path: |

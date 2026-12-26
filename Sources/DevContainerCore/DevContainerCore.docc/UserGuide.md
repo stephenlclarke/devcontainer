@@ -33,6 +33,8 @@ reach the container VM.
 
 ## Configure stock mode
 
+The unreleased candidate preserves stored settings when their `configure` options are omitted. Use `--strict` or `--no-strict` to change strict compatibility explicitly. New configurations default to Docker Compose for the stock backend and the separately installed `container-compose` frontend for the matched backend. A configuration without an explicit frontend follows its selected backend; explicitly saved frontend choices remain unchanged. The native frontend receives the resolved socket and Container executable for discovery, mutation and cleanup probes, overriding ambient Compose-specific runtime settings. Backend and frontend remain independently overrideable. The Docker example below shows the stock route and can also be used to override the selection.
+
 ```console
 devcontainer configure \
   --backend stock \
@@ -45,6 +47,10 @@ same configuration. Command options take precedence over environment
 variables, which take precedence over the file. The context command only
 prints an optional shell export for diagnostic compatibility and never changes
 global system configuration.
+
+In current development source, Compose claims the resolved runtime backend independently of frontend selection. A conflicting existing claim is rejected, and a missing frontend fails before creating project state without falling back to Docker. Component coverage of these choices does not expand the certified release matrix or remove the Docker client dependency.
+
+The candidate native-create path completes mount and kernel checks before recording possible submission. Repairing a failed prerequisite permits retry without clearing database records. Once create may have been submitted, failure retains its recovery record; never remove that record merely to force a retry. Live recovery qualification remains separate from component tests.
 
 ## Run the official CLI
 
@@ -104,6 +110,14 @@ mode, and its selected runtime path must resolve to an executable named
 `container`.
 
 ## Diagnostics
+
+Current-source support-archive probes have a five-second maximum. An individual probe failure is recorded and collection continues, but cancellation or an expired enclosing request aborts and removes staging after subprocess cleanup. Published 1.0.1 does not include this change.
+
+In current source, the Compose bridge bounds project-name and remaining-volume probes to 30 seconds without extending an earlier request deadline, and rejects truncated output above 1 MiB per stream. Failed volume discovery preserves project ownership; cancelled discovery propagates cancellation after owned-child cleanup. Actual Compose operations keep their existing lifetime. This is not yet in the published release.
+
+Current source also bounds `plugin register`, `plugin status` and `plugin unregister` installation discovery to five seconds, preserving any earlier request deadline and reaping the owned probe. Use `--install-root` to skip discovery for an offline installation. This change is not in the published 1.0.1 binary.
+
+In the unreleased candidate, `doctor` validates output format before running any probe and gives each runtime/Compose command a five-second deadline with owned-process cleanup. Socket metadata checks are not HTTP health checks; an absent socket is a warning. Candidate service cleanup also covers startup/waiter failure and cancellation. These component-tested changes do not expand the certified release matrix.
 
 ```console
 devcontainer diagnostics \

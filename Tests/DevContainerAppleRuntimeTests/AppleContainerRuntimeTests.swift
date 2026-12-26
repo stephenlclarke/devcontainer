@@ -14,11 +14,13 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 
+import ContainerAPIClient
 import ContainerResource
 import Darwin
 @testable import DevContainerAppleRuntime
 import DevContainerModel
 import DevContainerRuntimeSPI
+import DevContainerTestStorage
 import Foundation
 import Testing
 
@@ -166,6 +168,7 @@ struct AppleContainerRuntimeTests {
         #expect(descriptor.providerVersion == "1.1.0")
         #expect(descriptor.providerCommit == "fixture-commit")
         #expect(descriptor.capabilities[.events] == .emulated)
+        #expect(descriptor.capabilities[.composeHealthPolicy] == .emulated)
 
         try await assertContainerInventory(runtime, context: context)
         try await assertImageInventory(runtime, context: context)
@@ -586,7 +589,8 @@ struct AppleContainerRuntimeTests {
         while await store.containerMetadata(id: "fixture") != nil,
               ContinuousClock.now < deadline
         {
-            try await Task.sleep(for: .milliseconds(25))
+            let clock = ContinuousClock()
+            try await clock.sleep(until: clock.now.advanced(by: .milliseconds(25)))
         }
         #expect(try fixture.log().contains("delete --force fixture"))
         #expect(await store.containerMetadata(id: "fixture") == nil)
@@ -814,6 +818,64 @@ func `descriptor rejects foreign Container distributions`() async throws {
     }
 }
 
+extension AppleContainerRuntimeTests {
+    @Test
+    func `archive transfer polls delayed native states and restores stopped container`() async throws {
+        let fixture = try FakeAppleCLI()
+        try fixture.setState("created")
+        try fixture.setMode("archive-state-poll")
+        let runtime = try fixture.runtime()
+        let context = RuntimeRequestContext()
+        let before = try await runtime.inspectContainer(id: "fixture", context: context)
+        #expect(before.state == .stopped)
+
+        let archive = try await runtime.copyArchiveFromContainer(
+            id: "fixture", path: "/workspace/file.txt", context: context
+        )
+        #expect(archive.stat.name == "file.txt")
+        #expect(archive.stat.size == 6)
+        #expect(archive.data.range(of: Data("copied".utf8)) != nil)
+        let restored = try await runtime.inspectContainer(id: "fixture", context: context)
+        #expect(restored.state == before.state)
+        #expect(restored.runtimeID == before.runtimeID)
+        #expect(restored.createdAt == before.createdAt)
+
+        let log = try fixture.log()
+        let start = try #require(log.range(of: "start fixture"))
+        let startPoll = try #require(log.range(of: "archive-state-poll-created"))
+        let copy = try #require(log.range(of: "cp fixture:/workspace/file.txt"))
+        let stop = try #require(log.range(of: "stop --time 10 fixture"))
+        let stopPoll = try #require(log.range(of: "archive-state-poll-running"))
+        #expect(start.lowerBound < startPoll.lowerBound && startPoll.lowerBound < copy.lowerBound)
+        #expect(copy.lowerBound < stop.lowerBound && stop.lowerBound < stopPoll.lowerBound)
+        #expect(log.components(separatedBy: "archive-state-poll-").count == 3)
+        await runtime.shutdown()
+    }
+}
+
+@Suite(.serialized)
+struct AppleContainerRuntimeNetworkAddressTests {
+    @Test
+    func `native inventory preserves IPv4 prefix for Docker network inspection`() throws {
+        let attachmentJSON = """
+        {
+          "network": "fixture-network",
+          "hostname": "fixture",
+          "ipv4Address": "192.168.65.2/24",
+          "ipv4Gateway": "192.168.65.1"
+        }
+        """
+        let attachment = try JSONDecoder().decode(
+            Attachment.self,
+            from: Data(attachmentJSON.utf8)
+        )
+
+        #expect(AppleContainerRuntime.networkAddresses([attachment]) == [
+            "fixture-network": "192.168.65.2/24"
+        ])
+    }
+}
+
 struct FakeAppleCLI {
     let root: URL
     let executable: URL
@@ -834,7 +896,7 @@ struct FakeAppleCLI {
         self.source = source ?? (distribution == "apple"
             ? "apple/container"
             : "stephenlclarke/container")
-        root = FileManager.default.temporaryDirectory
+        root = TestStorage.temporaryDirectory
             .appendingPathComponent("devcontainer-apple-runtime-tests-\(UUID().uuidString)")
         executable = root.appendingPathComponent("container")
         logURL = root.appendingPathComponent("commands.log")
@@ -856,15 +918,36 @@ struct FakeAppleCLI {
 
     func runtime(
         metadataStore: (any RuntimeMetadataStore)? = nil,
-        useDirectProcessAPI: Bool = false
+        useDirectProcessAPI: Bool = false,
+        images: any AppleImageIdentityClient = FakeAppleImageIdentityClient(),
+        creator: (any AppleContainerCreateClient)? = nil,
+        bootstrap: (any AppleContainerBootstrapClient)? = nil,
+        networks: any AppleNetworkClient = AppleNetworkClientAdapter(),
+        allocations: any AppleNetworkAllocationClient = LiveAppleNetworkAllocationClient(),
+        files: any AppleContainerFileClient = LiveAppleContainerFileClient(client: ContainerClient()),
+        inventory: (any AppleContainerInventoryClient)? = nil
     ) throws -> AppleContainerRuntime {
         try AppleContainerRuntime(
             executable: executable,
             environment: [:],
             useDirectProcessAPI: useDirectProcessAPI,
-            useDirectContainerAPI: false,
-            metadataStore: metadataStore,
-            volumeRoot: root.appendingPathComponent("volumes", isDirectory: true)
+            useDirectContainerAPI: creator != nil,
+            metadataStore: metadataStore ?? (creator == nil ? nil : TestMetadataStore()),
+            storageRoots: AppleContainerRuntime.StorageRoots(
+                volumes: root.appendingPathComponent("volumes", isDirectory: true),
+                transfers: root.appendingPathComponent("transfers", isDirectory: true)
+            ),
+            clients: AppleContainerRuntime.DirectClients(
+                api: ContainerClient(),
+                inventory: inventory ?? (creator as? any AppleContainerInventoryClient)
+                    ?? LiveAppleContainerInventoryClient(client: ContainerClient()),
+                files: files,
+                networks: networks,
+                overrides: .init(
+                    allocatedNetworks: allocations, bootstrap: bootstrap,
+                    images: images, creator: creator
+                )
+            )
         )
     }
 
@@ -880,10 +963,21 @@ struct FakeAppleCLI {
         try Data(value.utf8).write(to: modeURL)
     }
 
+    func setImageInventory(_ values: [[String: Any]]) throws {
+        try JSONSerialization.data(withJSONObject: values).write(to: root.appendingPathComponent("images.json"))
+    }
+
+    func setContainerInventory(_ values: [[String: Any]]) throws {
+        try JSONSerialization.data(withJSONObject: values).write(to: root.appendingPathComponent("containers.json"))
+    }
+
     private var script: String {
         let log = shellQuote(logURL.path)
         let state = shellQuote(stateURL.path)
         let mode = shellQuote(modeURL.path)
+        let images = shellQuote(root.appendingPathComponent("images.json").path)
+        let containers = shellQuote(root.appendingPathComponent("containers.json").path)
+        let archiveNextState = shellQuote(root.appendingPathComponent("archive-next-state").path)
         let createHelp = enhancedCreateOptions
             ? "--hostname\\n--publish\\n--privileged\\n--security-opt\\n--dns"
             : "--cap-add\\n--cap-drop\\n--publish"
@@ -893,6 +987,7 @@ struct FakeAppleCLI {
         LOG=\(log)
         STATE=\(state)
         MODE=\(mode)
+        ARCHIVE_NEXT_STATE=\(archiveNextState)
         printf '%s\\n' "$*" >> "$LOG"
         mode=$(cat "$MODE")
         if [ "$mode" = failure ]; then
@@ -923,8 +1018,17 @@ struct FakeAppleCLI {
               printf '%s\n' 'transient list failure' >&2
               exit 42
             fi
+            if [ -f \(containers) ]; then
+              cat \(containers)
+              exit 0
+            fi
             if [ "$mode" = slow-list ]; then
               sleep 0.3
+            fi
+            if [ "$mode" = archive-state-poll ] && [ -f "$ARCHIVE_NEXT_STATE" ]; then
+              printf '%s\\n' "archive-state-poll-$state" >> "$LOG"
+              cat "$ARCHIVE_NEXT_STATE" > "$STATE"
+              rm "$ARCHIVE_NEXT_STATE"
             fi
             if [ "$state" = missing ]; then
               printf '%s\\n' '[]'
@@ -1047,10 +1151,19 @@ struct FakeAppleCLI {
             }]'
             ;;
           "image list")
+            if [ -f \(images) ]; then
+              cat \(images)
+              exit 0
+            fi
             printf '%s\\n' '[{
               "id":"abc123",
               "configuration":{
                 "name":"fixture:latest",
+                "descriptor":{
+                  "mediaType":"application/vnd.oci.image.index.v1+json",
+                  "digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  "size":123
+                },
                 "creationDate":"2026-07-26T12:34:56Z"
               },
               "variants":[
@@ -1126,14 +1239,23 @@ struct FakeAppleCLI {
             printf '%s\\n' 'load-progress'
             ;;
           "build --file")
-            if grep -q '^ADD context.tar /tmp/build-features/$' "$3"; then
-              test -f "$(dirname "$3")/context.tar"
-              printf '%s\n' prepared-feature-context >> "$LOG"
+            if grep -q '^[[:space:]]*COPY . /tmp/build-features/$' "$3"; then
+              for context in "$@"; do :; done
+              test "$context" = "$(dirname "$3")"
+              test -f "$(dirname "$3")/common-utils_0/devcontainer-features-install.sh"
+              test ! -e "$(dirname "$3")/context.tar"
+              printf '%s\n' direct-feature-copy-context >> "$LOG"
             fi
             printf '%s\\n' 'build-progress'
+            if [ "$mode" = build-failure ]; then
+              printf '%s\\n' 'build command failed' >&2
+              exit 17
+            fi
             ;;
           "start fixture")
-            if [ "$state" = created ]; then
+            if [ "$mode" = archive-state-poll ]; then
+              printf '%s' running > "$ARCHIVE_NEXT_STATE"
+            elif [ "$state" = created ]; then
               sleep 0.1
               printf '%s' running > "$STATE"
             fi
@@ -1151,7 +1273,11 @@ struct FakeAppleCLI {
             ;;
           "stop --time")
             if [ "$4" = fixture ]; then
-              printf '%s' stopped > "$STATE"
+              if [ "$mode" = archive-state-poll ]; then
+                printf '%s' stopped > "$ARCHIVE_NEXT_STATE"
+              else
+                printf '%s' stopped > "$STATE"
+              fi
             fi
             ;;
           "delete --force")

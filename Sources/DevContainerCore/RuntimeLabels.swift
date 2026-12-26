@@ -15,13 +15,14 @@
 //===----------------------------------------------------------------------===//
 
 import DevContainerModel
+import DevContainerRuntimeSPI
 
 public enum RuntimeLabels {
     public static let namespace = "io.github.stephenlclarke.devcontainer"
     public static let project = "\(namespace).project"
     public static let provider = "\(namespace).provider"
     public static let generation = "\(namespace).generation"
-    public static let operation = "\(namespace).operation"
+    public static let operation = RuntimeOperationLabel.key
     public static let configurationHash = "\(namespace).config-hash"
     public static let dockerID = "\(namespace).docker-id"
 
@@ -31,6 +32,8 @@ public enum RuntimeLabels {
     public static let composeProjection = [
         "com.apple.container.compose.project": "com.docker.compose.project",
         "com.apple.container.compose.service": "com.docker.compose.service",
+        "com.apple.container.compose.network": "com.docker.compose.network",
+        "com.apple.container.compose.volume": "com.docker.compose.volume",
         "com.apple.container.compose.oneoff": "com.docker.compose.oneoff",
         "com.apple.container.compose.config-hash": "com.docker.compose.config-hash",
         "com.apple.container.compose.project.working-directory":
@@ -55,6 +58,49 @@ public enum RuntimeLabels {
         ]
     }
 
+    /// A wire identity is persisted on the native resource, not in a router cache.
+    public static func networkDockerID(_ network: NetworkSnapshot) throws -> String {
+        guard let identifier = network.spec.labels[dockerID] else {
+            return network.id
+        }
+        guard identifier.utf8.count == 64,
+              identifier.utf8.allSatisfy({ (48 ... 57).contains($0) || (97 ... 102).contains($0) })
+        else {
+            throw DevContainerError(.providerProtocolMismatch, message: "invalid persisted network Docker identity")
+        }
+        return identifier
+    }
+
+    /// Import only a complete Docker Compose service identity at the HTTP boundary.
+    /// Native provider labels remain authoritative when both forms are present.
+    public static func importDockerComposeServiceLabels(
+        _ labels: [String: String]
+    ) throws -> [String: String] {
+        let docker = "com.docker.compose."
+        let native = "com.apple.container.compose."
+        guard let project = labels[docker + "project"], !project.isEmpty,
+              let service = labels[docker + "service"], !service.isEmpty,
+              let oneoff = labels[docker + "oneoff"],
+              ["false", "False", "true", "True"].contains(oneoff)
+        else {
+            return labels
+        }
+        let identity = [
+            native + "version": "1",
+            native + "project": project,
+            native + "service": service,
+            native + "oneoff": oneoff.lowercased()
+        ]
+        var result = labels
+        for (key, value) in identity {
+            if let existing = labels[key], existing != value {
+                throw DevContainerError(.conflict, message: "conflicting Compose service identity")
+            }
+            result[key] = value
+        }
+        return result
+    }
+
     public static func projectComposeLabels(
         _ labels: [String: String]
     ) throws -> [String: String] {
@@ -63,7 +109,13 @@ public enum RuntimeLabels {
             guard let nativeValue = labels[native] else {
                 continue
             }
-            if let dockerValue = labels[docker], dockerValue != nativeValue {
+            if let dockerValue = labels[docker] {
+                let matchingOneoff = native == "com.apple.container.compose.oneoff"
+                    && ["false", "true"].contains(nativeValue)
+                    && [nativeValue, nativeValue == "false" ? "False" : "True"].contains(dockerValue)
+                if dockerValue == nativeValue || matchingOneoff {
+                    continue
+                }
                 throw DevContainerError(
                     .conflict,
                     message: "native label \(native) conflicts with Docker label \(docker)"

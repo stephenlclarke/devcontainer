@@ -35,10 +35,9 @@ let enhancedRuntime: Bool = {
     }
 }()
 
-let runtimeSwiftSettings: [SwiftSetting] =
-    enhancedRuntime
-        ? [.define("DEVCONTAINER_ENHANCED_RUNTIME")]
-        : []
+let runtimeSwiftSettings: [SwiftSetting] = enhancedRuntime
+    ? [.define("DEVCONTAINER_ENHANCED_RUNTIME")]
+    : []
 
 private func dependency(
     name: String,
@@ -73,6 +72,18 @@ private func runtimeDependency(
     return .package(url: stockURL, exact: stockVersion)
 }
 
+private func runtimeTLSDependency(
+    stockURL: String,
+    stockVersion: Version,
+    enhancedURL: String,
+    enhancedRevision: String
+) -> Package.Dependency {
+    if enhancedRuntime {
+        return .package(url: enhancedURL, revision: enhancedRevision)
+    }
+    return .package(url: stockURL, exact: stockVersion)
+}
+
 let package = Package(
     name: "devcontainer",
     platforms: [
@@ -99,15 +110,17 @@ let package = Package(
             name: "container-engine-api",
             environmentVariable: "CONTAINER_ENGINE_API_PACKAGE_PATH",
             url: "https://github.com/stephenlclarke/container-engine-api.git",
-            revision: "48e44d74d738ca3d24351ba02c4869be1a3e6998"
+            revision: enhancedRuntime
+                ? "6e8c932fc8755a4b922fd239426e9029be0554e0"
+                : "36de2d66d4a1f7eb48c08d94cf1444f93d5f9c77"
         ),
-        runtimeDependency(
+        dependency(
             name: "container",
             environmentVariable: "CONTAINER_PACKAGE_PATH",
-            stockURL: "https://github.com/apple/container.git",
-            stockVersion: "1.4.1",
-            enhancedURL: "https://github.com/stephenlclarke/container.git",
-            enhancedRevision: "14257435e40367d60ac3904f4f67ca35d1c29fe5"
+            url: "https://github.com/stephenlclarke/container.git",
+            revision: enhancedRuntime
+                ? "38a53cb6ba8f48413534c3c4112f72489ecbecc6"
+                : "aad0c75555d8ccce45aea01d7e1558eb7dee408e"
         ),
         runtimeDependency(
             name: "containerization",
@@ -115,7 +128,13 @@ let package = Package(
             stockURL: "https://github.com/apple/containerization.git",
             stockVersion: "0.45.0",
             enhancedURL: "https://github.com/stephenlclarke/containerization.git",
-            enhancedRevision: "aa6b0bdeef888b52afaf290cc7ac1909c3ac6fe5"
+            enhancedRevision: "c0607ac9aa5b759141506fbd8fc01f423d433f1e"
+        ),
+        runtimeTLSDependency(
+            stockURL: "https://github.com/apple/swift-nio-ssl.git",
+            stockVersion: "2.37.4",
+            enhancedURL: "https://github.com/stephenlclarke/swift-nio-ssl.git",
+            enhancedRevision: "aee34db2144717ddce7bd145e45cf4fb9dab73fb"
         ),
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.5.0"),
         .package(url: "https://github.com/apple/swift-collections.git", from: "1.1.0"),
@@ -124,6 +143,25 @@ let package = Package(
         .package(url: "https://github.com/swiftlang/swift-docc-plugin.git", from: "1.1.0")
     ],
     targets: [
+        .target(
+            name: "DevContainerDockerClient",
+            dependencies: [
+                "DevContainerProcess",
+                .product(name: "ContainerEngineWire", package: "container-engine-api"),
+                .product(name: "ContainerUnixHTTPClient", package: "container-engine-api")
+            ]
+        ),
+        .testTarget(
+            name: "DevContainerDockerClientTests",
+            dependencies: [
+                "DevContainerDockerClient", "DevContainerDockerCLI", "DevContainerTestStorage",
+                "DevContainerProcess", "DevContainerModel",
+                .product(name: "ContainerEngineWire", package: "container-engine-api"),
+                .product(name: "ContainerUnixHTTPServer", package: "container-engine-api"),
+                .product(name: "Logging", package: "swift-log")
+            ]
+        ),
+        .target(name: "DevContainerTestStorage"),
         .executableTarget(
             name: "DevContainerVersionGenerator",
             path: "Tools/version-generator"
@@ -144,10 +182,7 @@ let package = Package(
         ),
         .target(
             name: "DevContainerProcess",
-            dependencies: [
-                "DevContainerModel",
-                .product(name: "ContainerizationOS", package: "containerization")
-            ]
+            dependencies: ["DevContainerModel"]
         ),
         .target(
             name: "DevContainerState",
@@ -194,7 +229,12 @@ let package = Package(
                 .product(name: "ContainerEngineRuntimeSPI", package: "container-engine-api"),
                 .product(name: "ContainerAPIClient", package: "container"),
                 .product(name: "ContainerBuild", package: "container"),
+                .product(name: "ContainerNetworkClient", package: "container"),
+                .product(name: "ContainerPersistence", package: "container"),
                 .product(name: "ContainerResource", package: "container"),
+                .product(name: "ContainerXPC", package: "container"),
+                .product(name: "Containerization", package: "containerization"),
+                .product(name: "ContainerizationOCI", package: "containerization"),
                 .product(name: "ContainerizationOS", package: "containerization"),
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOPosix", package: "swift-nio"),
@@ -213,7 +253,6 @@ let package = Package(
         .target(
             name: "DevContainerTestSupport",
             dependencies: [
-                "DevContainerDockerAPI",
                 "DevContainerModel",
                 "DevContainerRuntimeSPI"
             ]
@@ -250,7 +289,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "DevContainerDockerCommand",
-            dependencies: ["DevContainerDockerCLI"]
+            dependencies: ["DevContainerDockerCLI", "DevContainerDockerClient", "DevContainerCore", "DevContainerModel"]
         ),
         .executableTarget(
             name: "DevContainerComposeCLI",
@@ -265,19 +304,26 @@ let package = Package(
         .testTarget(
             name: "DevContainerCLITests",
             dependencies: [
+                "DevContainerTestStorage",
                 "DevContainerCLI",
                 "DevContainerCore",
                 "DevContainerModel",
+                "DevContainerProcess",
                 "DevContainerState"
             ]
         ),
         .testTarget(
             name: "DevContainerModelTests",
-            dependencies: ["DevContainerModel"]
+            dependencies: ["DevContainerModel", "DevContainerTestStorage"]
         ),
         .testTarget(
             name: "DevContainerProcessTests",
-            dependencies: ["DevContainerProcess"]
+            dependencies: ["DevContainerProcess", "DevContainerModel", "DevContainerTestStorage", "DevContainerProcessProbe"]
+        ),
+        .executableTarget(
+            name: "DevContainerProcessProbe",
+            dependencies: ["DevContainerProcess"],
+            path: "Tools/process-test-probe"
         ),
         .testTarget(
             name: "DevContainerStateTests",
@@ -291,6 +337,7 @@ let package = Package(
         .testTarget(
             name: "DevContainerCoreTests",
             dependencies: [
+                "DevContainerTestStorage",
                 "DevContainerCore",
                 "DevContainerModel",
                 "DevContainerState",
@@ -300,9 +347,11 @@ let package = Package(
         .testTarget(
             name: "DevContainerDockerAPITests",
             dependencies: [
+                "DevContainerTestStorage",
                 "DevContainerCore",
                 "DevContainerDockerAPI",
                 "DevContainerModel",
+                "DevContainerRuntimeSPI",
                 "DevContainerState",
                 "DevContainerTestSupport"
             ]
@@ -321,6 +370,7 @@ let package = Package(
         .testTarget(
             name: "DevContainerComposeProviderTests",
             dependencies: [
+                "DevContainerTestStorage",
                 "DevContainerComposeProvider",
                 "DevContainerModel",
                 "DevContainerRuntimeSPI"
@@ -329,6 +379,7 @@ let package = Package(
         .testTarget(
             name: "DevContainerComposeCLITests",
             dependencies: [
+                "DevContainerTestStorage",
                 "DevContainerComposeCLI",
                 "DevContainerModel",
                 "DevContainerState"
@@ -337,6 +388,7 @@ let package = Package(
         .testTarget(
             name: "DevContainerAppleRuntimeTests",
             dependencies: [
+                "DevContainerTestStorage",
                 "DevContainerAppleRuntime",
                 "DevContainerModel",
                 "DevContainerRuntimeSPI",
@@ -344,7 +396,10 @@ let package = Package(
                 .product(name: "ContainerEngineRuntimeSPI", package: "container-engine-api"),
                 .product(name: "ContainerAPIClient", package: "container"),
                 .product(name: "ContainerResource", package: "container"),
+                .product(name: "ContainerXPC", package: "container"),
                 .product(name: "Containerization", package: "containerization"),
+                .product(name: "ContainerPersistence", package: "container"),
+                .product(name: "ContainerizationOCI", package: "containerization"),
                 .product(name: "ContainerizationOS", package: "containerization"),
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOPosix", package: "swift-nio")
@@ -357,11 +412,15 @@ let package = Package(
         .testTarget(
             name: "DevContainerServiceTests",
             dependencies: [
+                "DevContainerTestStorage",
+                "DevContainerProcess",
+                "DevContainerState",
                 "DevContainerDockerAPI",
                 "DevContainerModel",
                 "DevContainerRuntimeSPI",
                 "DevContainerService",
                 "DevContainerTestSupport",
+                .product(name: "ContainerEngineGateway", package: "container-engine-api"),
                 .product(name: "ContainerEngineProviderSession", package: "container-engine-api"),
                 .product(name: "ContainerEngineRuntimeSPI", package: "container-engine-api"),
                 .product(name: "ContainerEngineWire", package: "container-engine-api"),
@@ -369,6 +428,15 @@ let package = Package(
             ],
             swiftSettings: runtimeSwiftSettings
         )
-    ],
+    ] + (ProcessInfo.processInfo.environment["DEVCONTAINER_HOST_INTEGRATION"] == "1" && enhancedRuntime ? [
+        .testTarget(
+            name: "DevContainerHostIntegrationTests",
+            dependencies: [
+                "DevContainerAppleRuntime",
+                .product(name: "ContainerAPIClient", package: "container")
+            ],
+            swiftSettings: runtimeSwiftSettings
+        )
+    ] : []),
     swiftLanguageModes: [.v6]
 )

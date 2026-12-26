@@ -17,11 +17,27 @@
 import ContainerAPIClient
 import ContainerizationError
 import ContainerResource
+import ContainerXPC
 import DevContainerModel
+import Foundation
 
 protocol AppleContainerInventoryClient: Sendable {
     func list() async throws -> [ContainerResource.ContainerSnapshot]
     func get(id: String) async throws -> ContainerResource.ContainerSnapshot
+    func identity(id: String) async throws -> AppleContainerIdentity
+    func imageAuthority(id: String) async throws -> AppleContainerImageAuthority
+}
+
+extension AppleContainerInventoryClient {
+    func identity(id: String) async throws -> AppleContainerIdentity {
+        let snapshot = try await get(id: id)
+        return AppleContainerIdentity(snapshot.configuration, startedDate: snapshot.startedDate)
+    }
+
+    func imageAuthority(id: String) async throws -> AppleContainerImageAuthority {
+        let snapshot = try await get(id: id)
+        return try AppleContainerImageAuthority(snapshot.configuration, startedDate: snapshot.startedDate)
+    }
 }
 
 protocol AppleContainerFileClient: Sendable {
@@ -67,6 +83,22 @@ struct LiveAppleContainerFileClient: AppleContainerFileClient {
 
 struct LiveAppleContainerInventoryClient: AppleContainerInventoryClient {
     let client: ContainerClient
+    private let identityClient: XPCClient
+    private let identityResponseSender: (@Sendable (XPCMessage) async throws -> XPCMessage)?
+
+    init(
+        client: ContainerClient,
+        identityResponseSender: (@Sendable (XPCMessage) async throws -> XPCMessage)? = nil
+    ) {
+        self.client = client
+        #if DEVCONTAINER_ENHANCED_RUNTIME
+            let service = ContainerServiceNamespace.current.apiServerIdentifier
+        #else
+            let service = "com.apple.container.apiserver"
+        #endif
+        identityClient = XPCClient(service: service)
+        self.identityResponseSender = identityResponseSender
+    }
 
     func list() async throws -> [ContainerResource.ContainerSnapshot] {
         try await client.list(filters: .all.withoutMachines())
@@ -74,6 +106,36 @@ struct LiveAppleContainerInventoryClient: AppleContainerInventoryClient {
 
     func get(id: String) async throws -> ContainerResource.ContainerSnapshot {
         try await client.get(id: id)
+    }
+
+    func identity(id: String) async throws -> AppleContainerIdentity {
+        try await AppleContainerIdentity.decode(rawIdentity(id: id), id: id)
+    }
+
+    func imageAuthority(id: String) async throws -> AppleContainerImageAuthority {
+        try await AppleContainerImageAuthority.decode(rawIdentity(id: id), id: id)
+    }
+
+    private func rawIdentity(id: String) async throws -> Data {
+        let request = XPCMessage(route: .containerList)
+        try request.set(key: .listFilters, value: JSONEncoder().encode(ContainerListFilters(ids: [id])))
+        let response = try await sendIdentityRequest(request)
+        return try Self.copiedIdentityPayload(from: response)
+    }
+
+    private func sendIdentityRequest(_ request: XPCMessage) async throws -> XPCMessage {
+        if let identityResponseSender {
+            return try await identityResponseSender(request)
+        }
+        return try await identityClient.send(request, responseTimeout: .seconds(10))
+    }
+
+    static func copiedIdentityPayload(from response: XPCMessage) throws -> Data {
+        // The no-copy view is valid only while the response's XPC object is retained.
+        guard let data = response.data(key: .containers) else {
+            throw ContainerizationError(.notFound, message: "Container identity is absent")
+        }
+        return data
     }
 }
 
@@ -135,6 +197,9 @@ extension AppleContainerRuntime {
         context: RuntimeRequestContext
     ) async throws -> [DevContainerModel.ContainerSnapshot] {
         try context.checkActive()
+        // Only identities captured before the native observation are eligible
+        // for orphan cleanup. Creation may complete while list() is suspended.
+        let metadata = try await containerMetadataByRuntimeID()
         let values: [ContainerResource.ContainerSnapshot]
         do {
             values = try await inventoryClient.list()
@@ -142,11 +207,10 @@ extension AppleContainerRuntime {
             throw directAPIError(error, operation: "container list")
         }
 
-        let metadata = try await containerMetadataByRuntimeID()
         var observedValues: [DevContainerModel.ContainerSnapshot] = []
         observedValues.reserveCapacity(values.count)
         for value in values {
-            let observed = try containerSnapshot(containerRecord(value))
+            let observed = try await containerSnapshot(verifiedContainerRecord(value, context: context))
             if !Self.isInternalBuilderResource(observed) {
                 observedValues.append(observed)
             }
@@ -156,7 +220,7 @@ extension AppleContainerRuntime {
                 && metadata[$0.runtimeID.rawValue]?.imageID == nil
         }
         let images = requiresImageResolution
-            ? try await listImages(context: context)
+            ? try await resolvedImages(context: context)
             : []
 
         var snapshots: [DevContainerModel.ContainerSnapshot] = []
@@ -172,10 +236,7 @@ extension AppleContainerRuntime {
                 imageID: imageID
             )
             observedRuntimeIDs.insert(snapshot.runtimeID.rawValue)
-            guard all || snapshot.state == .running else {
-                continue
-            }
-            guard labels.allSatisfy({ key, expected in
+            guard all || snapshot.state == .running, labels.allSatisfy({ key, expected in
                 guard let actual = snapshot.spec.labels[key] else {
                     return false
                 }
@@ -211,7 +272,7 @@ extension AppleContainerRuntime {
         } catch {
             throw directAPIError(error, operation: "container inspect")
         }
-        let observed = try containerSnapshot(containerRecord(value))
+        let observed = try await containerSnapshot(verifiedContainerRecord(value, context: context))
         let metadata = try await metadataStore?.containerMetadata(
             id: observed.runtimeID.rawValue
         )
@@ -219,7 +280,7 @@ extension AppleContainerRuntime {
         if imageID == nil {
             imageID = try await Self.imageID(
                 for: observed.spec.image,
-                in: listImages(context: context)
+                in: resolvedImages(context: context)
             )
         }
         let snapshot = try await containerSnapshotWithMetadata(
