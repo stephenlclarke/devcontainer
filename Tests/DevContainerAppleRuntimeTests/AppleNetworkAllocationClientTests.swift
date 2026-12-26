@@ -14,7 +14,8 @@ struct AppleNetworkAllocationClientTests {
     func `lookup supports the legacy and current stock name fields`(_ field: String) async throws {
         let client = LiveAppleNetworkAllocationClient { service, request in
             #if DEVCONTAINER_ENHANCED_RUNTIME
-                let namespace = ProcessInfo.processInfo.environment["CONTAINER_SERVICE_NAMESPACE"] ?? "com.apple.container"
+                let namespace = ProcessInfo.processInfo.environment["CONTAINER_SERVICE_NAMESPACE"]
+                    ?? "com.apple.container"
             #else
                 let namespace = "com.apple.container"
             #endif
@@ -53,7 +54,7 @@ struct AppleNetworkAllocationClientTests {
     }
 
     @Test(arguments: ["attachment", "attachments"])
-    func `lookup rejects malformed allocation data`(_ field: String) async throws {
+    func `lookup rejects malformed allocation data`(_ field: String) async {
         let client = LiveAppleNetworkAllocationClient { _, _ in
             let response = XPCMessage(route: "reply")
             response.set(key: field, value: Data("{".utf8))
@@ -64,7 +65,7 @@ struct AppleNetworkAllocationClientTests {
         }
     }
 
-    @Test func `lookup propagates a transport failure`() async throws {
+    @Test func `lookup propagates a transport failure`() async {
         let client = LiveAppleNetworkAllocationClient { _, _ in throw CancellationError() }
         await #expect(throws: CancellationError.self) {
             _ = try await client.lookup(network: "isolated", plugin: "bridge", hostname: "app")
