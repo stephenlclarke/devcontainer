@@ -70,11 +70,23 @@ def clean_checkout(root: Path, commit: str) -> None:
         raise ValueError("package layer release requires its exact clean producer checkout")
 
 
-def verify_producer(receipt: dict, manifest: dict) -> dict:
+def invocation_path(recorded: str, invocations: Path | None) -> Path:
+    original = Path(recorded)
+    if invocations is None:
+        return original
+    if not original.is_absolute() or original.parent.name != "invocations" or ".." in original.parts:
+        raise ValueError("invalid hosted invocation receipt path")
+    candidate = invocations / original.name
+    if candidate.is_symlink() or not candidate.is_dir():
+        raise ValueError("missing hosted invocation directory")
+    return candidate
+
+
+def verify_producer(receipt: dict, manifest: dict, invocations: Path | None = None) -> dict:
     """Replay retained source, command and BEP identity before each release step."""
-    producer = Path(receipt["launcherInvocation"])
-    selection = Path(receipt["selectionInvocation"])
-    query = Path(receipt["queryInvocation"])
+    producer = invocation_path(receipt["launcherInvocation"], invocations)
+    selection = invocation_path(receipt["selectionInvocation"], invocations)
+    query = invocation_path(receipt["queryInvocation"], invocations)
     inputs = json.loads((producer / "inputs-before.json").read_text())
     lower = SOURCE_LOWER_CONFIGS[manifest["group"]]
     flags = ["--config=release", "--config=" + manifest["profile"], *sorted(lower)]
@@ -102,7 +114,7 @@ def verify_producer(receipt: dict, manifest: dict) -> dict:
 
 
 def admitted_tests(invocation: Path, source_inputs: dict, group: str, profile: str,
-                   database: Path | None = None) -> dict:
+                   database: Path | None = None, original_invocation: Path | None = None) -> dict:
     before = json.loads((invocation / "inputs-before.json").read_text())
     after = json.loads((invocation / "inputs-after.json").read_text())
     outcome = json.loads((invocation / "outcome.json").read_text())
@@ -140,10 +152,11 @@ def admitted_tests(invocation: Path, source_inputs: dict, group: str, profile: s
     policy = load_policy(Path(__file__).resolve().parents[3] / "Tools/bazel/evidence-policy.json", profile)
     expected = {label: policy["tests"][label] for label in TEST_LABELS[group]}
     immutable = read_retained_test_xml(invocation, events, DATABASE if database is None else database)
-    scratch_root = invocation.resolve(strict=True).parent.parent
+    recorded = original_invocation or invocation.resolve(strict=True)
+    scratch_root = recorded.parent.parent
     checked = validate(events, warm=False, expected=expected, retained_xml=immutable,
                        scratch_root=scratch_root)
-    return {"invocation": str(invocation), "outcomeSHA256": file_digest(invocation / "outcome.json"),
+    return {"invocation": str(recorded), "outcomeSHA256": file_digest(invocation / "outcome.json"),
             "eventsSHA256": file_digest(invocation / "events.json"),
             "inputsSHA256": file_digest(invocation / "inputs-before.json"),
             "passedLabels": sorted(labels), "caseCounts": checked["test_cases"],
@@ -334,6 +347,70 @@ def publish(root: Path, receipt_path: Path, evidence_path: Path, lock_path: Path
             "githubImmutable": release.get("immutable") if isinstance(release.get("immutable"), bool) else None}
 
 
+def publish_hosted(root: Path, output: Path, invocations: Path, database: Path, lock_path: Path) -> dict:
+    """Replay a downloaded hosted build's evidence before publishing its exact archive."""
+    lock = json.loads(lock_path.read_text())
+    receipt_path = output / "receipt.json"
+    receipt = json.loads(receipt_path.read_text())
+    evidence_path = output / "release-evidence.json"
+    evidence = json.loads(evidence_path.read_text())
+    manifest = receipt["manifest"]
+    group, profile = manifest["group"], manifest["profile"]
+    producer = lock["producerCommit"]
+    clean_checkout(root, producer)
+    archive = output / f"{group}-{profile}-darwin-arm64-opt.tar.gz"
+    observed = inspect(archive, lock["archiveSHA256"])
+    inputs = verify_producer(receipt, manifest, invocations)
+    test_run = evidence["sourceCLITests"]["invocation"]
+    test_path = invocation_path(test_run, invocations)
+    expected_build = {
+        "invocation": receipt["launcherInvocation"],
+        "outcomeSHA256": receipt["outcomeSHA256"],
+        "eventsSHA256": receipt["producerEventsSHA256"],
+        "inputsSHA256": receipt["sourceInputsSHA256"],
+        "selectionInvocation": receipt["selectionInvocation"],
+        "selectionEventsSHA256": receipt["selectionEventsSHA256"],
+        "queryInvocation": receipt["queryInvocation"],
+        "queryEventsSHA256": receipt["queryEventsSHA256"],
+    }
+    toolchain = manifest["toolchain"]
+    argument_lock = json.loads((root / "Tools/bazel/artifacts/argument-parser.lock.json").read_text())
+    if (observed["manifest"] != manifest or observed["archiveSHA256"] != receipt["archiveSHA256"] or
+            receipt["producerCommit"] != producer or evidence["producerCommit"] != producer or
+            evidence["producerReceiptSHA256"] != file_digest(receipt_path) or
+            evidence["producerBuild"] != expected_build or evidence["archiveSHA256"] != lock["archiveSHA256"] or
+            lock["evidenceSHA256"] != file_digest(evidence_path) or
+            evidence["sourceCLITests"] != admitted_tests(test_path, inputs, group, profile, database, Path(test_run)) or
+            toolchain != argument_lock["manifest"]["toolchain"] or toolchain != lock["toolchain"] or
+            manifest["developmentProof"] is not False or lock["developmentProof"] is not False or
+            lock["group"] != group or lock["profile"] != profile or
+            lock["repository"] != GROUP_REPOSITORIES[group] or lock["targetCommit"] != release_target(manifest, producer) or
+            lock["tag"] != release_tag(manifest, lock["archiveSHA256"]) or
+            lock["asset"] != archive.name or lock["evidenceAsset"] != evidence_path.name or
+            lock["sourcePins"] != group_pins(source_pins(root, profile), group) or
+            lock["lower"] != lower_records(root, profile, group) or
+            lock["recipeSHA256"] != recipe_identity(root, profile, group) or
+            any(lock[key] != manifest.get(key) for key in
+                ("lower", "recipeSHA256", "configuredRoot", "selectedTargets", "compiledOutputBEP", "sourceGraph")) or
+            lock["reachedSources"] != {name: {key: row[key] for key in ("sourceCommit", "sourceLocation", "repository")}
+                                      for name, row in manifest["packages"].items()}):
+        raise ValueError("hosted archive, qualification receipt and exact release lock differ")
+    existing = subprocess.run(
+        ["gh", "release", "view", lock["tag"], "--repo", lock["repository"], "--json", "databaseId"],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    if existing.returncode != 0:
+        if existing.stderr.strip() != "release not found":
+            raise ValueError("hosted layer release absence could not be proved")
+        publish_assets(lock["repository"], lock["tag"], lock["targetCommit"],
+                       f"Compiled {group} {profile} dependency layer",
+                       "Exact-toolchain compiled dependency layer; not a product release.",
+                       (archive, evidence_path))
+    release, _ = checked_release(lock)
+    cached_release(lock_path, output / "published-readback")
+    return {"releaseId": release["id"], "url": release["html_url"], "archiveSHA256": lock["archiveSHA256"]}
+
+
 def cached_release(lock_path: Path, cache_root: Path) -> Path:
     lock = json.loads(lock_path.read_text())
     if lock.get("developmentProof") is not False or lock.get("tag") != release_tag(
@@ -393,14 +470,24 @@ def cached_release(lock_path: Path, cache_root: Path) -> Path:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["write-evidence", "write-lock", "publish"])
+    parser.add_argument("action", choices=["write-evidence", "write-lock", "publish", "publish-hosted"])
     parser.add_argument("--root", required=True, type=Path)
-    parser.add_argument("--receipt", required=True, type=Path)
+    parser.add_argument("--receipt", type=Path)
+    parser.add_argument("--invocations", type=Path)
+    parser.add_argument("--database", type=Path)
+    parser.add_argument("--hosted-output", type=Path)
     parser.add_argument("--test-invocation", type=Path)
     parser.add_argument("--evidence", type=Path)
     parser.add_argument("--lock", type=Path)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    if args.action == "publish-hosted":
+        if not all((args.invocations, args.database, args.hosted_output, args.lock)):
+            parser.error("publish-hosted requires --hosted-output, --invocations, --database and --lock")
+        print(json.dumps(publish_hosted(args.root, args.hosted_output, args.invocations, args.database, args.lock)))
+        return
+    if args.receipt is None:
+        parser.error("--receipt is required")
     if args.action == "write-evidence":
         if args.test_invocation is None or args.output is None:
             parser.error("write-evidence requires --test-invocation and --output")

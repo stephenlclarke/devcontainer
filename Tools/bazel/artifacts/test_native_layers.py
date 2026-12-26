@@ -388,12 +388,21 @@ class NativeLayersTests(unittest.TestCase):
                     (invocation / f"cases-{labels.index(row['id']['testResult']['label'])}.xml").read_bytes()
                     for row in rows if "testResult" in row}
         with mock.patch.object(retained_test_xml, "read", side_effect=fixture_xml):
-            accepted = layer_release.admitted_tests(invocation, source, "engine-api", "enhanced")
+            recorded = Path("/Volumes/SSD/cf/bazel/invocations/xml-run")
+            accepted = layer_release.admitted_tests(
+                invocation, source, "engine-api", "enhanced", original_invocation=recorded
+            )
+            self.assertEqual(accepted["invocation"], str(recorded))
             self.assertEqual(accepted["caseCounts"], {label: policy["tests"][label] for label in labels})
+            with self.assertRaisesRegex(ValueError, "selected scratch root"):
+                layer_release.admitted_tests(
+                    invocation, source, "engine-api", "enhanced",
+                    original_invocation=Path("/different/runner/invocations/xml-run"),
+                )
             rows.pop()
             (invocation / "events.json").write_text("\n".join(json.dumps(row) for row in rows) + "\n")
             with self.assertRaisesRegex(ValueError, "Missing test XML"):
-                layer_release.admitted_tests(invocation, source, "engine-api", "enhanced")
+                layer_release.admitted_tests(invocation, source, "engine-api", "enhanced", original_invocation=recorded)
             rows.append({"id": {"testResult": {"label": labels[-1]}},
                          "testResult": {"testActionOutput": [{"name": "test.xml", "uri":
                                                              "file:///Volumes/SSD/cf/bazel/fixtures/cases-1.xml"}]}})
