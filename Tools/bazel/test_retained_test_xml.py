@@ -123,7 +123,14 @@ class RetainedTestXMLTests(unittest.TestCase):
         events, xml = records(release_id, source_counts, profile=profile, release=True)
         release = self.root / "release"
         seal(self.database, release, release_id, events, xml, self.source)
-        admitted = layer_release.admitted_tests(release, self.source, "foundation", profile, self.database)
+        # Replayed XML retains the original producer's absolute file URLs.
+        original = Path("/Volumes/SSD/cf/bazel/invocations") / release_id
+        admitted = layer_release.admitted_tests(release, self.source, "foundation", profile,
+                                                self.database, original_invocation=original)
+        self.assertEqual(admitted["invocation"], str(original))
+        with self.assertRaisesRegex(ValueError, "selected scratch root"):
+            layer_release.admitted_tests(release, self.source, "foundation", profile, self.database,
+                                         original_invocation=self.root / "invocations" / release_id)
         self.assertEqual(admitted["caseCounts"], source_counts)
         self.assertEqual(len(admitted["retainedXMLSHA256"]), 2)
         with self.assertRaisesRegex(ValueError, "retained test evidence database"):

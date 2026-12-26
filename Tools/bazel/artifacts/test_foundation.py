@@ -276,7 +276,7 @@ for profile in ('stock', 'enhanced'):
         files = (
             "Package.swift", "Package.resolved", "Package.stock.resolved", ".bazelrc",
             ".bazelversion", "MODULE.bazel", "MODULE.bazel.lock", "BUILD.bazel",
-            "Tools/bazel/BUILD.bazel", "Tools/bazel/run.sh", "Tools/bazel/input_identity.py",
+            "Tools/bazel/BUILD.bazel", "Tools/bazel/input_identity.py",
             "Tools/bazel/source_graph.py", "Tools/bazel/zstd-public-module.patch",
             "Tools/bazel/containerization-ext4-unaligned.patch",
             "Tools/bazel/gateway-recovery-capability.patch",
@@ -298,6 +298,12 @@ for profile in ('stock', 'enhanced'):
             destination = root / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source_root / relative, destination)
+        # Both sets of historical locks predate the hosted scratch directory.
+        # Replay the exact launcher used to qualify those archives.
+        launcher = lock_fixture_root.parent / "stock-xpc-clock-transition/run.sh.before"
+        self.assertEqual(digest(launcher.read_bytes()),
+                         "fb47bcdd1f485735828a7f8197b343bf246240540acfce77f8074c7f5517c923")
+        shutil.copyfile(launcher, root / "Tools/bazel/run.sh")
         if source_root.resolve() == repository_root.resolve():
             self._copy_pre_tls_snapshot(root)
         if archived:
@@ -776,6 +782,8 @@ for profile in ('stock', 'enhanced'):
             self.assertTrue(foundation._legacy_recipe_compatible(root, lock, "stock", "foundation"))
             launcher = root / "Tools/bazel/run.sh"
             original = launcher.read_bytes()
+            shutil.copyfile(Path(__file__).resolve().parents[1] / "run.sh", launcher)
+            self.assertFalse(foundation._legacy_recipe_compatible(root, lock, "stock", "foundation"))
             launcher.write_bytes(original + b"\n# unreviewed launcher edit\n")
             self.assertFalse(foundation._legacy_recipe_compatible(root, lock, "stock", "foundation"))
 
