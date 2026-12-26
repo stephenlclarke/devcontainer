@@ -28,6 +28,26 @@ private struct RuntimeTarEntry {
 
 extension AppleContainerRuntimeTests {
     @Test
+    func `gzip build contexts reach the builder after safe extraction`() async throws {
+        let fixture = try FakeAppleCLI()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let runtime = try fixture.runtime()
+        let request = try ImageBuildRequest(
+            context: TarArchiveValidatorTests.gzip(featureContentTar()),
+            dockerfile: "Dockerfile.buildContent"
+        )
+        var output = Data()
+        for try await chunk in try await runtime.buildImage(
+            request: request,
+            context: RuntimeRequestContext()
+        ) {
+            output.append(chunk)
+        }
+        #expect(String(data: output, encoding: .utf8) == "build-progress\n")
+        #expect(try fixture.log().contains("direct-feature-copy-context"))
+    }
+
+    @Test
     func `failed image build preserves progress before its terminal stream error`() async throws {
         let fixture = try FakeAppleCLI()
         defer { try? FileManager.default.removeItem(at: fixture.root) }

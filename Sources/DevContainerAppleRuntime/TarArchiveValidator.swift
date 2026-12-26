@@ -39,6 +39,7 @@ public enum TarArchiveValidator {
     public static let maximumExpandedSize: UInt64 = 2_147_483_648
 
     public static func validatedForExtraction(_ archive: Data) throws -> Data {
+        let archive = try GzipArchiveDecoder.decodeIfNeeded(archive)
         try validate(archive)
         let remainder = archive.count % 512
         guard remainder != 0 else {
