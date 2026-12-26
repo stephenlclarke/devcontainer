@@ -78,6 +78,36 @@ class PrepareReleasesTests(unittest.TestCase):
         self.assertFalse(provenance["executables"])
         self.assertEqual(runtime["executables"]["container"], "bin/container")
 
+    def test_only_original_legacy_pair_can_omit_separate_provenance(self):
+        release = {
+            "repository": "stephenlclarke/container-compose", "tag": "0.15.1",
+            "commit": "81a2263adf30127a3cf774ffdaf56bd23e2f81c1",
+            "tagObject": "4aca8f6ab4174522af294051a02b22c9dd86b3d9",
+            "releaseID": 387856368, "publisher": "github-actions[bot]",
+            "prerelease": False, "architecture": "arm64",
+        }
+        compose = dict(release, name="container-compose-plugin-release-arm64.tar.gz",
+                       assetID=561300140, size=32234995,
+                       sha256="45090e11ddf3ef7a2405111caf59915cd07880026e1983241405bcaef4cd7fe7")
+        runtime = dict(release, name="container-release-arm64.tar.gz",
+                       assetID=561300257, size=230817039,
+                       sha256="6620df9bca51150d2406d68f58a1aa0208d600ecf7fa0ff0b3dca0e241927e16")
+
+        def select(*assets):
+            return preparation.select_compose_runtime_assets({"schemaVersion": 1, "assets": list(assets)})
+
+        self.assertEqual(select(runtime, compose)["format"], "legacy-compose-bundle")
+        for changes in ({"tag": "0.16.0"}, {"releaseID": 387856369}, {"commit": "a" * 40},
+                        {"tagObject": "b" * 40}, {"prerelease": True}, {"publisher": "another-publisher"}):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "exact historical"):
+                select(compose | changes, runtime | changes)
+        for index in range(2):
+            for changes in ({"assetID": 24}, {"size": 4096}, {"sha256": "c" * 64}):
+                with self.subTest(index=index, changes=changes), self.assertRaisesRegex(ValueError, "exact historical"):
+                    pair = [compose, runtime]
+                    pair[index] = pair[index] | changes
+                    select(*pair)
+
     def compose_release_fixture(self):
         compose_commit, runtime_commit = "a" * 40, "b" * 40
         runtime_source = self.root / "runtime.tar.gz"

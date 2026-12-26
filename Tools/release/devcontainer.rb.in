@@ -71,7 +71,8 @@ class @FORMULA_CLASS@ < Formula
     assert_path_exists libexec/"devcontainer/reference/NODE-LICENSE.txt"
     assert_path_exists libexec/"devcontainer/reference/cli/LICENSE.txt"
     assert_path_exists libexec/"devcontainer/reference/cli/ThirdPartyNotices.txt"
-    assert_match "v#{runtime.fetch("node").fetch("version")}", shell_output("#{node} --version")
+    node_version = runtime.fetch("node").fetch("version")
+    assert_match "v#{node_version}", shell_output("#{node} --version")
     assert_match runtime.fetch("cli").fetch("version"), shell_output("#{node} #{cli} --version")
 
     workspace = testpath/"workspace"
