@@ -39,15 +39,18 @@ class ReadmeBadgeTests(unittest.TestCase):
         self.assertEqual(len(actual_metrics), len(expected_metrics))
 
     def test_workflow_and_project_badges_are_present(self) -> None:
-        for marker in (
-            "actions/workflows/ci.yml/badge.svg?branch=main",
-            "actions/workflows/codeql.yml/badge.svg?branch=main",
-            "actions/workflows/docs.yml/badge.svg?branch=main",
-            "actions/workflows/homebrew.yml/badge.svg?branch=main",
-            "actions/workflows/prebuilt-binaries.yml/badge.svg?branch=main",
-            "page_id=stephenlclarke.devcontainer",
-        ):
-            self.assertIn(marker, README)
+        root = "https://github.com/stephenlclarke/devcontainer/actions/workflows/"
+        workflows = ("ci", "codeql", "docs", "homebrew")
+        expected = []
+        for name in workflows:
+            workflow = f"{root}{name}.yml"
+            expected.extend((
+                f"{workflow}?query=branch%3Amain",
+                f"{workflow}/badge.svg?branch=main",
+            ))
+        links = re.findall(r'(?:href|src)="([^"]*/actions/workflows/[^"]+)"', README)
+        self.assertCountEqual(links, expected)
+        self.assertIn("page_id=stephenlclarke.devcontainer", README)
 
     def test_reproducible_live_demo_is_linked(self) -> None:
         self.assertIn("## See it work", README)
