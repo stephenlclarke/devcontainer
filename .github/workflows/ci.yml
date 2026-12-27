@@ -14,6 +14,67 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  previous:
+    name: Verify matching PR checks
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'stephenlclarke/devcontainer'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      test: ${{ steps.previous.outputs.test }}
+      stock: ${{ steps.previous.outputs.stock }}
+    steps:
+      - name: Verify successful jobs against the merged tree
+        id: previous
+        uses: stephenlclarke/container-compose/.github/actions/verified-checks@d9cd078262929c86e5d518ff63eb09d54474e62f
+        with:
+          spec: |
+            {
+              "repo": "devcontainer",
+              "workflow": "ci.yml",
+              "prefix": "test-evidence-",
+              "checks": {
+                "test": {
+                  "job": "Test and coverage",
+                  "steps": [
+                    "Validate source",
+                    "Test and enforce coverage",
+                    "CLI smoke",
+                    "Upload test logs"
+                  ],
+                  "labels": [
+                    "macos-26"
+                  ]
+                },
+                "stock": {
+                  "job": "Stock Apple tests",
+                  "steps": [
+                    "Resolve stock dependencies",
+                    "Test stock-facing SDK and Apple Containerization",
+                    "Smoke test stock-profile products"
+                  ],
+                  "labels": [
+                    "macos-26"
+                  ]
+                }
+              },
+              "files": [
+                "coverage.xml",
+                "coverage.lcov"
+              ]
+            }
+      - name: Retain verified coverage for this run
+        if: steps.previous.outputs.test == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: test-evidence-${{ github.sha }}
+          path: ${{ runner.temp }}/verified-reports/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
   release-inputs:
     name: Compose release input selection
     runs-on: ubuntu-latest
@@ -36,6 +97,9 @@ jobs:
 
   test:
     name: Test and coverage
+    needs: previous
+    if: >-
+      !cancelled() && (needs.previous.result == 'success' || needs.previous.result == 'skipped') && needs.previous.outputs.test != 'true'
     runs-on: macos-26
     timeout-minutes: 90
     env:
@@ -95,6 +159,9 @@ jobs:
 
   stock-test:
     name: Stock Apple tests
+    needs: previous
+    if: >-
+      !cancelled() && (needs.previous.result == 'success' || needs.previous.result == 'skipped') && needs.previous.outputs.stock != 'true'
     runs-on: macos-26
     timeout-minutes: 60
     env:
@@ -134,7 +201,9 @@ jobs:
 
   analyze:
     name: SonarQube analysis
-    needs: test
+    if: >-
+      !cancelled() && (needs.test.result == 'success' || (needs.test.result == 'skipped' && needs.previous.result == 'success' && needs.previous.outputs.test == 'true'))
+    needs: [previous, test]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -147,6 +216,11 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: test-evidence-${{ github.sha }}
+      - name: Bind verified tree-equivalent reports to this scan
+        if: needs.previous.result == 'success' && needs.previous.outputs.test == 'true'
+        run: |
+          mkdir -p .build
+          git rev-parse HEAD > .build/sonar-coverage-revision
       - name: Verify coverage before using credentials
         run: |
           test -s coverage.xml
@@ -342,13 +416,20 @@ jobs:
   validate:
     name: Validate
     if: always()
-    needs: [test, stock-test, release-inputs, analyze]
+    needs: [previous, test, stock-test, release-inputs, analyze]
     runs-on: ubuntu-latest
     steps:
       - name: Require successful validation
         env:
           STOCK_RESULT: ${{ needs.stock-test.result }}
+          STOCK_VERIFIED: ${{ needs.previous.result == 'success' && needs.previous.outputs.stock == 'true' }}
           SONAR_RESULT: ${{ needs.analyze.result }}
           TEST_RESULT: ${{ needs.test.result }}
+          TEST_VERIFIED: ${{ needs.previous.result == 'success' && needs.previous.outputs.test == 'true' }}
           INPUT_RESULT: ${{ needs.release-inputs.result }}
-        run: test "$TEST_RESULT" = success && test "$STOCK_RESULT" = success && test "$INPUT_RESULT" = success && test "$SONAR_RESULT" = success
+        run: |
+          set -eu
+          test "$TEST_RESULT" = success || { test "$TEST_RESULT" = skipped && test "${TEST_VERIFIED:-}" = true; } || exit 1
+          test "$STOCK_RESULT" = success || { test "$STOCK_RESULT" = skipped && test "${STOCK_VERIFIED:-}" = true; } || exit 1
+          test "$INPUT_RESULT" = success
+          test "$SONAR_RESULT" = success

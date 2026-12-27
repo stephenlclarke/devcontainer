@@ -191,8 +191,11 @@ the bounded command, and use one 3,600-second test-execution attempt.
 Coverage assigns a private temporary, collision-free profile spool to
 instrumented build tools and subprocesses instead of permitting a relative
 `default.profraw` fallback, and removes it after the test command.
-ASan and TSan both run on protected main, schedules, explicit dispatches, and
-the exact stable candidate.
+PR checks run ASan and TSan independently. On protected main, CI checks
+the tested merge tree and both parents before carrying forward successful
+coverage, stock and sanitizer results. Each missing result runs again.
+Manual dispatch requests new results. The exact stable candidate retains
+its release checks. SonarQube scans each commit with its own identity.
 
 Every Swift test target uses SwiftPM's `--quiet` mode. Failures and the final
 suite summary remain in the retained log, while per-test success chatter is
@@ -304,7 +307,7 @@ live validation:
 | Workflow | Environment | Responsibility |
 | --- | --- | --- |
 | `ci.yml` | Hosted `macos-26` | Format/lint, unit/contract/integration tests, both 90% coverage gates, build, and CLI smoke |
-| `quality.yml` | Hosted `macos-26` | ASan and TSan on pushes, PRs, schedules, and explicit dispatch |
+| `quality.yml` | Hosted `macos-26` | ASan and TSan on PRs, main when required, and explicit dispatch |
 | `codeql.yml` | Hosted `macos-26` | Manual-build Swift CodeQL for protected `main`, schedules, dispatches, and ready pull requests |
 | `dependency-review.yml` | Hosted Ubuntu | Vulnerability, scope, license, and dependency Scorecard review |
 | `scorecard.yml` | Hosted Ubuntu plus code scanning | Repository OpenSSF analysis and SARIF publication |

@@ -505,7 +505,7 @@ jobs:
         self.assertEqual(ci.count("run: make coverage-check"), 1)
         self.assertNotIn("run: make build", ci)
         scan = workflow_job_block(ci, "analyze")
-        self.assertIn("needs: test", scan)
+        self.assertIn("needs: [previous, test]", scan)
         self.assertIn("actions/download-artifact@", scan)
         self.assertIn("run: make sonar-scan", scan)
         self.assertNotIn("swift package", scan)
@@ -637,18 +637,23 @@ jobs:
         self.assertIn("if: always()", job)
         needs = re.search(r"^    needs: \[([^\]]+)\]$", job, re.MULTILINE)
         self.assertIsNotNone(needs)
-        self.assertEqual({key.strip() for key in needs[1].split(",")}, set(results.values()))
+        self.assertEqual({key.strip() for key in needs[1].split(",")}, set(results.values()) | {"previous"})
         for variable, dependency in results.items():
             self.assertIn(f"{variable}: ${{{{ needs.{dependency}.result }}}}", step)
-        command = re.search(r"^        run: (.+)$", step, re.MULTILINE)
-        self.assertIsNotNone(command)
+        command = workflow_run_script(step)
         success = dict.fromkeys(results, "success")
-        self.assertEqual(subprocess.run(["/bin/sh", "-c", command[1]], env=success).returncode, 0)
+        self.assertEqual(subprocess.run(["/bin/sh", "-c", command], env=success).returncode, 0)
         for variable in results:
             for outcome in ("failure", "cancelled", "skipped"):
                 with self.subTest(variable=variable, outcome=outcome):
                     env = {**success, variable: outcome}
-                    self.assertNotEqual(subprocess.run(["/bin/sh", "-c", command[1]], env=env).returncode, 0)
+                    self.assertNotEqual(subprocess.run(["/bin/sh", "-c", command], env=env).returncode, 0)
+
+        for profile in ("TEST", "STOCK"):
+            env = {**success, profile + "_RESULT": "skipped", profile + "_VERIFIED": "true"}
+            self.assertEqual(subprocess.run(["/bin/sh", "-c", command], env=env).returncode, 0)
+            env[profile + "_RESULT"] = "failure"
+            self.assertNotEqual(subprocess.run(["/bin/sh", "-c", command], env=env).returncode, 0)
 
     def test_hosted_swift_jobs_pin_xcode_and_bound_reporter_output(self) -> None:
         swift_workflows = (

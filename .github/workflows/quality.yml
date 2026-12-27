@@ -4,8 +4,6 @@ on:
   pull_request:
   push:
     branches: [main]
-  schedule:
-    - cron: "17 3 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -16,7 +14,73 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  previous:
+    name: Verify matching PR checks
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'stephenlclarke/devcontainer'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      address: ${{ steps.previous.outputs.address }}
+      thread: ${{ steps.previous.outputs.thread }}
+    steps:
+      - name: Verify successful jobs against the merged tree
+        id: previous
+        uses: stephenlclarke/container-compose/.github/actions/verified-checks@d9cd078262929c86e5d518ff63eb09d54474e62f
+        with:
+          spec: |
+            {
+              "repo": "devcontainer",
+              "workflow": "quality.yml",
+              "prefix": "quality-",
+              "checks": {
+                "address": {
+                  "job": "Address Sanitizer",
+                  "steps": [
+                    "Resolve exact dependencies",
+                    "Run sanitizer",
+                    "Upload sanitizer log"
+                  ],
+                  "labels": [
+                    "macos-26"
+                  ]
+                },
+                "thread": {
+                  "job": "Thread Sanitizer",
+                  "steps": [
+                    "Resolve exact dependencies",
+                    "Run sanitizer",
+                    "Upload sanitizer log"
+                  ],
+                  "labels": [
+                    "macos-26"
+                  ]
+                }
+              }
+            }
+
+  receipt:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Record the sanitizer checkout
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: quality-${{ github.sha }}
+          path: .github/workflows/quality.yml
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
+
   sanitizer:
+    needs: previous
+    if: >-
+      !cancelled() && (needs.previous.result == 'success' || needs.previous.result == 'skipped') &&
+      (needs.previous.outputs.address != 'true' || needs.previous.outputs.thread != 'true')
     name: ${{ matrix.name }}
     runs-on: macos-26
     timeout-minutes: 90
@@ -27,11 +91,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: Address Sanitizer
-            target: test-asan
-          - name: Thread Sanitizer
-            target: test-tsan
+        include: >-
+          ${{ fromJSON(needs.previous.outputs.address == 'true' && '[{"name":"Thread Sanitizer","target":"test-tsan"}]' ||
+          needs.previous.outputs.thread == 'true' && '[{"name":"Address Sanitizer","target":"test-asan"}]' ||
+          '[{"name":"Address Sanitizer","target":"test-asan"},{"name":"Thread Sanitizer","target":"test-tsan"}]') }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
