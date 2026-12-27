@@ -1012,6 +1012,19 @@ jobs:
         self.assertNotIn('brew tap "${tap}" "${PWD}/homebrew-tap"', contents)
         self.assertNotIn('brew untap "stephenlclarke/tap"', contents)
 
+    def test_docc_and_formula_validation_run_once(self) -> None:
+        docs = (WORKFLOWS / "docs.yml").read_text(encoding="utf-8")
+        self.assertNotIn("pull_request:", docs)
+        self.assertIn("branches: [main]", docs)
+        self.assertIn("workflow_dispatch:", docs)
+        self.assertEqual(docs.count("run: make docs"), 1)
+        workflow = (WORKFLOWS / "homebrew.yml").read_text(encoding="utf-8")
+        self.assertNotIn("ruby -c", workflow)
+        makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+        for suffix in ("", "-current"):
+            self.assertIn(f"make homebrew-formula{suffix}", workflow)
+            self.assertEqual(makefile.count(f'ruby -c "$(DIST_DIR)/devcontainer{suffix}.rb"'), 1)
+
     def test_every_swift_build_lane_treats_warnings_as_errors(self) -> None:
         makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
         package = (ROOT / "scripts" / "package.sh").read_text(encoding="utf-8")

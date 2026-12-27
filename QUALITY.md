@@ -312,7 +312,7 @@ live validation:
 | `dependency-review.yml` | Hosted Ubuntu | Vulnerability, scope, license, and dependency Scorecard review |
 | `scorecard.yml` | Hosted Ubuntu plus code scanning | Repository OpenSSF analysis and SARIF publication |
 | `ci.yml` analysis job | Hosted Ubuntu | Verify CI coverage and enforce the SonarQube Cloud quality gate |
-| `docs.yml` | Hosted `macos-26` plus GitHub Pages | DocC build, verification, and publication |
+| `docs.yml` | Hosted `macos-26` plus GitHub Pages | Build and publish DocC once on main, with manual recovery |
 | `parity.yml` | Serialized profiles on an isolated physical Apple-silicon runner | CLI and pinned VS Code parity for Docker, stock Apple, and the separate `container-compose` provider |
 | `stable-release-gate.yml` | Hosted verifier plus live evidence | Candidate-bound required-check and evidence verification |
 | `prebuilt-binaries.yml` | Hosted and trusted release runners | Immutable archives, checksums, SBOM, signing, notarization, and publication |

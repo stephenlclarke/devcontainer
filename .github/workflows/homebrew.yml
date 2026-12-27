@@ -31,7 +31,6 @@ jobs:
       - name: Validate formula
         run: |
           set -euo pipefail
-          ruby -c dist/devcontainer.rb
           tap_name="stephenlclarke/devcontainer-ci"
           cleanup() {
             brew untap "${tap_name}" >/dev/null 2>&1 || true
