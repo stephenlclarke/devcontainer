@@ -219,7 +219,6 @@ class WorkflowArtifactTests(unittest.TestCase):
             ("ci.yml", "stock-test", "Upload stock test logs"),
             ("parity.yml", "verify", "Upload authenticated local qualification and recomputed comparisons"),
             ("quality.yml", "sanitizer", "Upload sanitizer log"),
-            ("sonar.yml", "analyze", "Upload coverage evidence"),
             ("stable-release-gate.yml", "authority", "Upload candidate-bound authority"),
         )
         pinned_uploader = (
@@ -468,7 +467,6 @@ jobs:
             "homebrew.yml",
             "quality.yml",
             "scorecard.yml",
-            "sonar.yml",
         )
         for name in workflows:
             contents = (WORKFLOWS / name).read_text(encoding="utf-8")
@@ -480,7 +478,6 @@ jobs:
             ("ci.yml", "test", "Test and enforce coverage"),
             ("ci.yml", "stock-test", "Test stock-facing SDK and Apple Containerization"),
             ("quality.yml", "sanitizer", "Run sanitizer"),
-            ("sonar.yml", "analyze", "Generate and enforce Swift coverage"),
         )
         for workflow_name, job_name, step_name in required_steps:
             contents = (WORKFLOWS / workflow_name).read_text(encoding="utf-8")
@@ -498,16 +495,27 @@ jobs:
     def test_hosted_swift_tests_reuse_the_resolved_default_scratch(self) -> None:
         ci = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
         quality = (WORKFLOWS / "quality.yml").read_text(encoding="utf-8")
-        sonar = (WORKFLOWS / "sonar.yml").read_text(encoding="utf-8")
         makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
 
         self.assertIn("SWIFT_COVERAGE_SCRATCH_PATH: .build", ci)
-        self.assertIn("SWIFT_COVERAGE_SCRATCH_PATH: .build", sonar)
         self.assertIn("SWIFT_ASAN_SCRATCH_PATH: .build", quality)
         self.assertIn("SWIFT_TSAN_SCRATCH_PATH: .build", quality)
         self.assertEqual(ci.count("- name: Resolve exact dependencies"), 1)
         self.assertEqual(quality.count("- name: Resolve exact dependencies"), 1)
-        self.assertEqual(sonar.count("- name: Resolve exact dependencies"), 1)
+        self.assertEqual(ci.count("run: make coverage-check"), 1)
+        self.assertNotIn("run: make build", ci)
+        scan = workflow_job_block(ci, "analyze")
+        self.assertIn("needs: test", scan)
+        self.assertIn("actions/download-artifact@", scan)
+        self.assertIn("run: make sonar-scan", scan)
+        self.assertNotIn("swift package", scan)
+        for job in (scan, workflow_job_block(ci, "test")):
+            self.assertIn("name: test-evidence-${{ github.sha }}", job)
+            self.assertIn(".build/sonar-coverage-revision", job)
+        for name in ("stable-release-gate.yml", "prebuilt-binaries.yml"):
+            gate = (WORKFLOWS / name).read_text(encoding="utf-8")
+            self.assertIn("ci.yml", gate.split("required_workflows=(")[1].split(")")[0])
+            self.assertIn('select(.name == "SonarQube analysis")', gate)
         self.assertIn(
             "SWIFT_COVERAGE_SCRATCH_PATH ?= .build/coverage",
             makefile,
@@ -625,7 +633,7 @@ jobs:
         job = workflow_job_block(ci, "validate")
         step = workflow_step_block(job, "Require successful validation")
         results = {"TEST_RESULT": "test", "STOCK_RESULT": "stock-test",
-                   "INPUT_RESULT": "release-inputs"}
+                   "INPUT_RESULT": "release-inputs", "SONAR_RESULT": "analyze"}
         self.assertIn("if: always()", job)
         needs = re.search(r"^    needs: \[([^\]]+)\]$", job, re.MULTILINE)
         self.assertIsNotNone(needs)
@@ -649,7 +657,6 @@ jobs:
             "docs.yml",
             "homebrew.yml",
             "quality.yml",
-            "sonar.yml",
             "stable-release-gate.yml",
         )
         developer_dir = (

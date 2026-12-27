@@ -226,7 +226,9 @@ be dismissed as “used in tests” when the path is reachable from production.
 
 ### SonarCloud
 
-The implemented `sonar.yml` submits sources, tests, and generic coverage XML to
+CI exports coverage once and tests the same instrumented CLI binaries.
+The SonarQube job downloads the report from that run, checks the recorded
+commit against the checkout and submits sources, tests and coverage XML to
 SonarCloud after the repository-owned 90% gate passes. The quality gate for new
 code requires:
 
@@ -306,7 +308,7 @@ live validation:
 | `codeql.yml` | Hosted `macos-26` | Manual-build Swift CodeQL for protected `main`, schedules, dispatches, and ready pull requests |
 | `dependency-review.yml` | Hosted Ubuntu | Vulnerability, scope, license, and dependency Scorecard review |
 | `scorecard.yml` | Hosted Ubuntu plus code scanning | Repository OpenSSF analysis and SARIF publication |
-| `sonar.yml` | Hosted `macos-26` | Coverage export and fail-closed SonarQube Cloud quality-gate analysis |
+| `ci.yml` analysis job | Hosted Ubuntu | Verify CI coverage and enforce the SonarQube Cloud quality gate |
 | `docs.yml` | Hosted `macos-26` plus GitHub Pages | DocC build, verification, and publication |
 | `parity.yml` | Serialized profiles on an isolated physical Apple-silicon runner | CLI and pinned VS Code parity for Docker, stock Apple, and the separate `container-compose` provider |
 | `stable-release-gate.yml` | Hosted verifier plus live evidence | Candidate-bound required-check and evidence verification |

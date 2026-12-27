@@ -111,26 +111,30 @@ jobs:
             parity.yml
             quality.yml
             scorecard.yml
-            sonar.yml
           )
           for workflow in "${required_workflows[@]}"; do
-            conclusion="$(
+            run="$(
               gh run list \
                 --repo "${GITHUB_REPOSITORY}" \
                 --workflow "${workflow}" \
                 --commit "${sha}" \
                 --limit 50 \
-                --json status,conclusion,headBranch,event,createdAt \
+                --json databaseId,status,conclusion,headBranch,event,createdAt \
                 --jq 'map(select(
                   .headBranch == "main" and
-                  .event == "push" and
-                  .status == "completed"
-                )) | sort_by(.createdAt) | reverse | .[0].conclusion // empty'
+                  .event == "push"
+                )) | sort_by(.createdAt) | reverse | .[0] // {}'
             )"
+            conclusion="$(jq -r 'select(.status == "completed") | .conclusion // empty' <<<"${run}")"
             if [[ "${conclusion}" != "success" ]]; then
               printf '%s has no successful exact-main run for %s (got %s)\n' \
                 "${workflow}" "${sha}" "${conclusion:-missing}" >&2
               exit 1
+            fi
+            if [[ "${workflow}" == ci.yml ]]; then
+              gh run view "$(jq -r .databaseId <<<"${run}")" --repo "${GITHUB_REPOSITORY}" \
+                --json jobs --jq '.jobs[] | select(.name == "SonarQube analysis") | .conclusion' \
+                | grep -Fx success >/dev/null
             fi
           done
           printf 'sha=%s\n' "${sha}" >>"${GITHUB_OUTPUT}"
