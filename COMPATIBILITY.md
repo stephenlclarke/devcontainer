@@ -1,5 +1,7 @@
 # Compatibility contract
 
+The `doctor` command does not qualify runtime compatibility. Its `ready` field covers local prerequisite checks only. Successful version/status commands and safe socket metadata do not establish Engine HTTP responsiveness or a supported runtime/Compose pair. Reports identify this scope explicitly.
+
 The hosted stable-pair check uses Compose `0.16.0` as a reference. It checks
 the two TARs and their executables against reviewed release provenance, then
 compares the bundled runtime with the original Container release download.
