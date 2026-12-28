@@ -633,7 +633,17 @@ jobs:
         job = workflow_job_block(ci, "validate")
         step = workflow_step_block(job, "Require successful validation")
         results = {"TEST_RESULT": "test", "STOCK_RESULT": "stock-test",
-                   "INPUT_RESULT": "release-inputs", "SONAR_RESULT": "analyze"}
+                   "SONAR_RESULT": "analyze"}
+        makefile = (WORKFLOWS.parents[1] / "Makefile").read_text(encoding="utf-8")
+        self.assertIn("run: make lint parity-manifest", workflow_job_block(ci, "test"))
+        lint = makefile.split("\nlint: format-check\n", 1)[1].split("\nformat:", 1)[0]
+        for name in ("test_only_original_legacy_pair_can_omit_separate_provenance",
+                     "test_signed_compose_and_published_q_runtime_layouts_are_distinct"):
+            self.assertEqual(lint.count("test_prepare_releases.PrepareReleasesTests." + name), 1)
+            self.assertNotIn(name, ci)
+        self.assertIn("unittest discover Tools/ci", lint)
+        self.assertNotIn("$(SWIFTFORMAT)", lint)
+        self.assertIn("\ncheck: lint coverage-check docs parity-manifest\n", makefile)
         self.assertIn("if: always()", job)
         needs = re.search(r"^    needs: \[([^\]]+)\]$", job, re.MULTILINE)
         self.assertIsNotNone(needs)

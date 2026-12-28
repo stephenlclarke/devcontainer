@@ -75,26 +75,6 @@ jobs:
           overwrite: true
           retention-days: 7
 
-  release-inputs:
-    name: Compose release input selection
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Verify historical and signed pair selection
-        working-directory: Tools/bazel
-        env:
-          TMPDIR: ${{ runner.temp }}
-        run: |
-          python3 -m unittest -v \
-            test_prepare_releases.PrepareReleasesTests.test_only_original_legacy_pair_can_omit_separate_provenance \
-            test_prepare_releases.PrepareReleasesTests.test_signed_compose_and_published_q_runtime_layouts_are_distinct
-      - name: Verify all required results are required
-        working-directory: Tools/ci
-        run: python3 -m unittest -v test_workflow_artifacts.WorkflowArtifactTests.test_ci_requires_all_release_input_and_profile_checks
-
   test:
     name: Test and coverage
     needs: previous
@@ -119,7 +99,9 @@ jobs:
           swift package resolve
           cmp /tmp/devcontainer-Package.resolved Package.resolved
       - name: Validate source
-        run: make format-check lint parity-manifest
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: make lint parity-manifest
       - name: Test and enforce coverage
         env:
           SWIFT_COVERAGE_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
@@ -416,7 +398,7 @@ jobs:
   validate:
     name: Validate
     if: always()
-    needs: [previous, test, stock-test, release-inputs, analyze]
+    needs: [previous, test, stock-test, analyze]
     runs-on: ubuntu-latest
     steps:
       - name: Require successful validation
@@ -426,10 +408,8 @@ jobs:
           SONAR_RESULT: ${{ needs.analyze.result }}
           TEST_RESULT: ${{ needs.test.result }}
           TEST_VERIFIED: ${{ needs.previous.result == 'success' && needs.previous.outputs.test == 'true' }}
-          INPUT_RESULT: ${{ needs.release-inputs.result }}
         run: |
           set -eu
           test "$TEST_RESULT" = success || { test "$TEST_RESULT" = skipped && test "${TEST_VERIFIED:-}" = true; } || exit 1
           test "$STOCK_RESULT" = success || { test "$STOCK_RESULT" = skipped && test "${STOCK_VERIFIED:-}" = true; } || exit 1
-          test "$INPUT_RESULT" = success
           test "$SONAR_RESULT" = success
