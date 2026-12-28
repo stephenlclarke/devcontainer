@@ -14,12 +14,68 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 
-import DevContainerAppleRuntime
+@testable import DevContainerAppleRuntime
 import DevContainerModel
 import Foundation
 import Testing
 
 struct TarArchiveValidatorTests {
+    @Test
+    func `validates gzip tar bytes before extraction`() throws {
+        let archive = tar([Entry(name: "Dockerfile", body: Data("FROM scratch\n".utf8))])
+        let compressed = try Self.gzip(archive)
+        #expect(try TarArchiveValidator.validatedForExtraction(compressed) == archive)
+        #expect(throws: DevContainerError.self) {
+            try TarArchiveValidator.validatedForExtraction(Self.gzip(tar([Entry(name: "../escape")])))
+        }
+    }
+
+    @Test
+    func `gzip decoder rejects corrupt truncated and trailing bytes`() throws {
+        let compressed = try Self.gzip(tar([Entry(name: "Dockerfile")]))
+        var corrupt = compressed
+        corrupt[corrupt.count - 8] ^= 1
+        for invalid in [corrupt, Data(compressed.dropLast()), compressed + Data([1, 2, 3])] {
+            #expect(throws: DevContainerError.self) {
+                try TarArchiveValidator.validatedForExtraction(invalid)
+            }
+        }
+    }
+
+    @Test
+    func `gzip decoder bounds all concatenated members`() throws {
+        let payload = Data(repeating: 65, count: 200_000)
+        let member = try Self.gzip(payload)
+        #expect(try GzipArchiveDecoder.decodeIfNeeded(member, maximumBytes: payload.count) == payload)
+        #expect(throws: DevContainerError.self) {
+            try GzipArchiveDecoder.decodeIfNeeded(member, maximumBytes: payload.count - 1)
+        }
+        #expect(
+            try GzipArchiveDecoder.decodeIfNeeded(member + member, maximumBytes: payload.count * 2)
+                == payload + payload
+        )
+        #expect(throws: DevContainerError.self) {
+            try GzipArchiveDecoder.decodeIfNeeded(member + member, maximumBytes: payload.count)
+        }
+    }
+
+    static func gzip(_ input: Data) throws -> Data {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/gzip")
+        process.arguments = ["-c", "-n"]
+        let source = Pipe()
+        let output = Pipe()
+        process.standardInput = source
+        process.standardOutput = output
+        try process.run()
+        source.fileHandleForWriting.write(input)
+        try source.fileHandleForWriting.close()
+        let result = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+        return result
+    }
+
     @Test
     func `accepts regular directory and safe symlink entries`() throws {
         let archive = tar([

@@ -1,5 +1,6 @@
 .DS_Store
 .build/
+.local/
 .swiftpm/*
 !.swiftpm/configuration/
 .swiftpm/configuration/*

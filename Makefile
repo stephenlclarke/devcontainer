@@ -10,8 +10,8 @@ endif
 SWIFT_STRICT_FLAGS ?= -Xswiftc -warnings-as-errors
 PYTHON ?= python3
 MARKDOWNLINT ?= markdownlint
-SWIFTLINT ?= swiftlint
-SWIFTFORMAT ?= swiftformat
+SWIFTLINT ?= $(PYTHON) Tools/ci/swift-style.py swiftlint
+SWIFTFORMAT ?= $(PYTHON) Tools/ci/swift-style.py swiftformat
 ACTIONLINT ?= actionlint
 SWIFT_COVERAGE_MIN ?= 90
 SWIFT_COVERAGE_CHANGED_MIN ?= 90
@@ -367,6 +367,7 @@ test-integration:
 
 swift-test: swiftpm-prepare
 	@mkdir -p .build
+	@$(SWIFT) package dump-package > .build/swift-test-package.json
 	@$(SWIFT) build --quiet $(SWIFT_RESOLVED_FLAGS) $(SWIFT_STRICT_FLAGS) \
 		--build-tests
 	@$(SWIFT) build --quiet $(SWIFT_RESOLVED_FLAGS) $(SWIFT_STRICT_FLAGS) \
@@ -375,13 +376,16 @@ swift-test: swiftpm-prepare
 		--show-bin-path)"; \
 		SWIFT_TEST_RESULT_LOG="$(SWIFT_TEST_RESULT_LOG)" \
 		SWIFT_TEST_ATTEMPTS="$(SWIFT_TEST_ATTEMPTS)" \
+		SWIFT_TEST_ACCEPT_SIGNAL_13=0 \
 		DEVCONTAINER_ENGINE_TEST_EXECUTABLE="$$TEST_BIN_PATH/devcontainer-engine" \
 		Tools/ci/run-swift-test.sh \
-		Tools/ci/run-swift-testing-bundle.sh \
-		"$$TEST_BIN_PATH/devcontainerPackageTests.xctest/Contents/MacOS/devcontainerPackageTests" \
+		$(PYTHON) Tools/ci/run-swift-testing-products.py \
+		"$$TEST_BIN_PATH" .build/swift-test-package.json \
 		$(SWIFT_TEST_RUNNER_FLAGS)
 
 coverage: swiftpm-prepare-coverage
+	@mkdir -p .build
+	@$(SWIFT) package dump-package > .build/swift-test-package.json
 	@worktree_changes="$$(git status --porcelain --untracked-files=all)"; \
 	if [[ -n "$$worktree_changes" ]]; then \
 		printf 'Coverage evidence requires a clean worktree:\n%s\n' \
@@ -414,8 +418,8 @@ coverage: swiftpm-prepare-coverage
 		DEVCONTAINER_ENGINE_TEST_EXECUTABLE="$$TEST_BIN_PATH/devcontainer-engine" \
 		LLVM_PROFILE_FILE="$$TEST_BIN_PATH/codecov/devcontainer-tests-%m-%p.profraw" \
 		Tools/ci/run-swift-test.sh \
-		Tools/ci/run-swift-testing-bundle.sh \
-		"$$TEST_BIN_PATH/devcontainerPackageTests.xctest/Contents/MacOS/devcontainerPackageTests" \
+		$(PYTHON) Tools/ci/run-swift-testing-products.py \
+		"$$TEST_BIN_PATH" .build/swift-test-package.json \
 		--enable-code-coverage $(SWIFT_TEST_RUNNER_FLAGS)
 	@$(SWIFT) build $(SWIFT_RESOLVED_FLAGS) \
 		$(SWIFT_STRICT_FLAGS) \
@@ -435,6 +439,7 @@ coverage: swiftpm-prepare-coverage
 		"$$($(SWIFT) build $(SWIFT_RESOLVED_FLAGS) \
 			--scratch-path "$(SWIFT_COVERAGE_SCRATCH_PATH)" \
 			--show-bin-path)" \
+		.build/swift-test-package.json \
 		> .build/codecov-path
 
 coverage-check: coverage
@@ -533,6 +538,8 @@ asan tsan:
 	@printf '%s\n' 'SKIP: Swift sanitizer fixtures require a GitHub-hosted runner without a local pause' >&2; exit 77
 else
 asan: swiftpm-prepare-asan
+	@mkdir -p .build
+	@$(SWIFT) package dump-package > .build/swift-test-package.json
 	@$(SWIFT) build --quiet $(SWIFT_RESOLVED_FLAGS) $(SWIFT_STRICT_FLAGS) \
 		--scratch-path "$(SWIFT_ASAN_SCRATCH_PATH)" \
 		--sanitize=address --build-tests
@@ -547,11 +554,13 @@ asan: swiftpm-prepare-asan
 		SWIFT_TEST_ACCEPT_SIGNAL_13=0 \
 		DEVCONTAINER_ENGINE_TEST_EXECUTABLE="$$TEST_BIN_PATH/devcontainer-engine" \
 		Tools/ci/run-swift-test.sh \
-		Tools/ci/run-swift-testing-bundle.sh \
-		"$$TEST_BIN_PATH/devcontainerPackageTests.xctest/Contents/MacOS/devcontainerPackageTests" \
+		$(PYTHON) Tools/ci/run-swift-testing-products.py \
+		"$$TEST_BIN_PATH" .build/swift-test-package.json \
 		--sanitize=address $(SWIFT_TEST_RUNNER_FLAGS)
 
 tsan: swiftpm-prepare-tsan
+	@mkdir -p .build
+	@$(SWIFT) package dump-package > .build/swift-test-package.json
 	@$(SWIFT) build --quiet $(SWIFT_RESOLVED_FLAGS) $(SWIFT_STRICT_FLAGS) \
 		--scratch-path "$(SWIFT_TSAN_SCRATCH_PATH)" \
 		--sanitize=thread -Xswiftc -DDEVCONTAINER_TSAN --build-tests
@@ -566,8 +575,8 @@ tsan: swiftpm-prepare-tsan
 		SWIFT_TEST_ACCEPT_SIGNAL_13=0 \
 		DEVCONTAINER_ENGINE_TEST_EXECUTABLE="$$TEST_BIN_PATH/devcontainer-engine" \
 		Tools/ci/run-swift-test.sh \
-		Tools/ci/run-swift-testing-bundle.sh \
-		"$$TEST_BIN_PATH/devcontainerPackageTests.xctest/Contents/MacOS/devcontainerPackageTests" \
+		$(PYTHON) Tools/ci/run-swift-testing-products.py \
+		"$$TEST_BIN_PATH" .build/swift-test-package.json \
 		--sanitize=thread $(SWIFT_TEST_RUNNER_FLAGS)
 
 endif

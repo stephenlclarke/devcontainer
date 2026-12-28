@@ -1381,6 +1381,7 @@ public extension AppleContainerRuntime {
             request.context
         )
         let temporary = try TemporaryDirectory()
+        defer { temporary.remove() }
         // Stock FSSync must receive the physical context path even when TMPDIR
         // has a symlink ancestor such as /tmp or /var.
         let contextRoot = temporary.url.resolvingSymlinksInPath().standardizedFileURL
@@ -1395,7 +1396,6 @@ public extension AppleContainerRuntime {
             request.dockerfile,
             contextRoot: contextRoot
         )
-        defer { temporary.remove() }
         var arguments = [
             "build",
             "--file",
