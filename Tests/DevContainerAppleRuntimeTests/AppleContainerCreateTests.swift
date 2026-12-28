@@ -694,11 +694,20 @@ extension AppleContainerCreateTests {
             network: "shared", hostname: "fixture", ipv4Address: .init("192.0.2.8/24"),
             ipv4Gateway: .init("192.0.2.1"), ipv6Address: nil, macAddress: nil
         )
+        let process = StockHostsProcess()
         let runtime = try fixture.runtime(
             useDirectProcessAPI: true, creator: creator, bootstrap: creator,
             networks: FakeNetworkClient(snapshot: .init(
                 id: "shared", spec: NetworkSpec(name: "shared"), createdAt: Date()
-            )), allocations: FakeManagedNetworkAllocations(attachment: attachment), files: FakeContainerFileClient()
+            )), allocations: FakeManagedNetworkAllocations(attachment: attachment), files: FakeContainerFileClient(),
+            generatedHostsProcess: { id, spec in
+                #expect(spec.user == "0:0")
+                if id == "test-project-database-1" {
+                    return await process.launch(spec)
+                }
+                #expect(id == "test-project-isolated-1")
+                return StockHostsProcess()
+            }
         )
         var spec = nativeComposeSpec()
         spec.networks = [.init(name: "shared")]
@@ -722,6 +731,9 @@ extension AppleContainerCreateTests {
         #expect(atProcessStart.contains("localhost"))
         #expect(await creator.bootstraps == 1)
         #expect(await creator.starts == 1)
+        #if !DEVCONTAINER_ENHANCED_RUNTIME
+            await process.expectReconciledHosts()
+        #endif
         await runtime.shutdown()
     }
 

@@ -392,6 +392,23 @@ extension AppleContainerRuntime {
             }
             return
         }
+        #if !DEVCONTAINER_ENHANCED_RUNTIME
+            if useDirectProcessAPI, Self.nativeComposeServiceName(labels: target.spec.labels) != nil {
+                // Apple generates this mount outside the writable image filesystem.
+                // Native Compose launches it without a Devcontainer managed-hosts mount.
+                do {
+                    try await synchronizeGeneratedHosts(target: target, hosts: hosts, context: context)
+                } catch {
+                    try context.checkActive()
+                    guard try await networkHostsTargetIsCurrent(target, context: context) else { return }
+                    throw error
+                }
+                if try await networkHostsTargetIsCurrent(target, context: context) {
+                    managedHostsState[targetID] = nextState
+                }
+                return
+            }
+        #endif
         let temporary = try TemporaryDirectory(base: transferRoot)
         defer { temporary.remove() }
         let localHosts = temporary.url.appendingPathComponent("hosts")
@@ -489,6 +506,100 @@ extension AppleContainerRuntime {
             managedHostsState[targetID] = nextState
         }
     }
+
+    #if !DEVCONTAINER_ENHANCED_RUNTIME
+        private func synchronizeGeneratedHosts(
+            target: ContainerSnapshot,
+            hosts: String,
+            context: RuntimeRequestContext
+        ) async throws {
+            let id = target.runtimeID.rawValue
+            let data = try await runGeneratedHostsProcess(
+                id: id, command: ["/bin/cat", "/etc/hosts"], context: context
+            )
+            guard let current = String(data: data, encoding: .utf8) else {
+                throw DevContainerError(.runtimeUnavailable, message: "Container hosts file is not UTF-8")
+            }
+            let updated = Self.replacingManagedHosts(in: current, with: hosts)
+            guard updated != current, try await networkHostsTargetIsCurrent(target, context: context) else {
+                return
+            }
+            try await requireCompletedCreation(id: id)
+            _ = try await runGeneratedHostsProcess(
+                id: id, command: ["/bin/sh", "-c", "cat > /etc/hosts"],
+                input: Data(updated.utf8), context: context
+            )
+        }
+
+        private func launchGeneratedHostsProcess(id: String, spec: ExecSpec) async throws -> any RuntimeProcessSession {
+            if let launch = generatedHostsProcess {
+                return try await launch(id, spec)
+            }
+            return try await startDirectProcess(containerID: id, spec: spec)
+        }
+
+        private func runGeneratedHostsProcess(
+            id: String,
+            command: [String],
+            input: Data? = nil,
+            context: RuntimeRequestContext
+        ) async throws -> Data {
+            let maximumBytes = 64 * 1024
+            guard (input?.count ?? 0) <= maximumBytes else {
+                throw DevContainerError(
+                    .runtimeUnavailable,
+                    message: "Container hosts file exceeds 64 KiB"
+                )
+            }
+            try context.checkActive()
+            return try await RuntimeRequestScope.withDeadline {
+                let spec = ExecSpec(command: command, user: "0:0", attachStandardInput: input != nil)
+                let session: any RuntimeProcessSession = if let launch = self.generatedHostsProcess {
+                    try await launch(id, spec)
+                } else {
+                    try await self.startDirectProcess(containerID: id, spec: spec)
+                }
+                return try await withTaskCancellationHandler {
+                    do {
+                        if let input {
+                            try await session.write(input)
+                            try await session.closeStandardInput()
+                        }
+                        var output = Data()
+                        var diagnostic = Data()
+                        for try await frame in session.frames {
+                            try context.checkActive()
+                            if frame.channel == .standardOutput {
+                                guard frame.data.count <= maximumBytes - output.count else {
+                                    throw DevContainerError(
+                                        .runtimeUnavailable,
+                                        message: "Container hosts file exceeds 64 KiB"
+                                    )
+                                }
+                                output.append(frame.data)
+                            } else if frame.channel == .standardError {
+                                diagnostic.append(frame.data.prefix(maximumBytes - diagnostic.count))
+                            }
+                        }
+                        try await Self.checkGeneratedHostsExit(session.wait(), diagnostic: diagnostic)
+                        return output
+                    } catch {
+                        await session.cancel()
+                        throw error
+                    }
+                } onCancel: {
+                    Task { await session.cancel() }
+                }
+            }
+        }
+
+        private static func checkGeneratedHostsExit(_ status: Int32, diagnostic: Data) throws {
+            guard status == 0 else {
+                let message = String(bytes: diagnostic, encoding: .utf8) ?? "Invalid UTF-8"
+                throw DevContainerError(.runtimeUnavailable, message: "Container hosts process failed: \(message)")
+            }
+        }
+    #endif
 
     static func isTransientContainerCopyFailure(
         _ result: AppleCommandResult

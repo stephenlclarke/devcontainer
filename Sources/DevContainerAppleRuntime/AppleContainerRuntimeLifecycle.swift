@@ -848,7 +848,7 @@ public extension AppleContainerRuntime {
         }
     }
 
-    private func startDirectProcess(
+    internal func startDirectProcess(
         containerID: String,
         spec: ExecSpec
     ) async throws -> AppleDirectProcessSession {
