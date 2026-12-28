@@ -1,5 +1,7 @@
 # Compatibility
 
+The unreleased Apple adapter decodes gzip-compressed tar contexts from Docker Compose before applying the same archive safety checks used for raw tar input. Decoding is limited to 1 GiB and rejects corrupt or incomplete gzip data. This source correction has component coverage; it does not extend the qualified runtime matrix.
+
 The next native campaign selects the existing immutable Apple `container` 1.4.1 and external `container-compose` 0.15.1 release assets on the designated macOS 27/Xcode 27 host. All 28 fixtures must pass in each of the three lanes, including Compose lifecycle and actual VS Code sessions. These pins identify the pending qualification inputs; they do not extend historical release support or permit old receipts to be relabeled.
 
 Compatibility is evidence-based. Each release records exact versions and
