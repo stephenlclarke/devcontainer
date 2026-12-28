@@ -576,9 +576,13 @@ test-asan: asan
 
 test-tsan: tsan
 
-check: format-check lint test coverage-check docs parity-manifest
+# Lint includes format and release-input checks. Coverage executes the Swift suite.
+check: lint coverage-check docs parity-manifest
 
-lint:
+lint: format-check
+	TMPDIR="$${TMPDIR:-/tmp}" PYTHONPATH=Tools/bazel $(PYTHON) -m unittest \
+		test_prepare_releases.PrepareReleasesTests.test_only_original_legacy_pair_can_omit_separate_provenance \
+		test_prepare_releases.PrepareReleasesTests.test_signed_compose_and_published_q_runtime_layouts_are_distinct
 	$(PYTHON) -m unittest discover Tools/coverage
 	$(PYTHON) -m unittest discover Tools/parity
 	$(PYTHON) -m unittest discover Tools/release
@@ -594,7 +598,6 @@ lint:
 		'Sources/**/*.md'
 	$(SWIFTLINT) lint --strict --quiet \
 		Sources Tests Plugins Tools/version-generator
-	$(SWIFTFORMAT) Sources Tests Plugins Tools/version-generator --lint
 	bash -n Tools/ci/*.sh Tools/coverage/*.sh Tools/parity/*.sh \
 		Tools/release/*.sh scripts/*.sh
 	shellcheck Tools/ci/*.sh Tools/coverage/*.sh Tools/parity/*.sh \
