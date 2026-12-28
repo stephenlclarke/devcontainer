@@ -28,7 +28,7 @@ jobs:
     steps:
       - name: Verify successful jobs against the merged tree
         id: previous
-        uses: stephenlclarke/container-compose/.github/actions/verified-checks@d9cd078262929c86e5d518ff63eb09d54474e62f
+        uses: stephenlclarke/container-compose/.github/actions/verified-checks@5845302e18acd343d78fc7ded7dd3a692b36c3f5
         with:
           spec: |
             {
