@@ -199,7 +199,7 @@ jobs:
               parity.yml
               quality.yml
               scorecard.yml
-              sonar.yml
+              ci.yml
             )
             for workflow in "${required_workflows[@]}"; do
               deadline=$((SECONDS + 4800))
@@ -210,7 +210,7 @@ jobs:
                     --workflow "${workflow}" \
                     --commit "${sha}" \
                     --limit 50 \
-                    --json status,conclusion,headBranch,event,createdAt \
+                    --json databaseId,status,conclusion,headBranch,event,createdAt \
                     --jq 'map(select(
                       .headBranch == "main" and
                       .event == "push"
@@ -219,6 +219,11 @@ jobs:
                 status="$(jq -r '.status // empty' <<<"${run}")"
                 conclusion="$(jq -r '.conclusion // empty' <<<"${run}")"
                 if [[ "${status}" == "completed" && "${conclusion}" == "success" ]]; then
+                  if [[ "${workflow}" == ci.yml ]]; then
+                    gh run view "$(jq -r .databaseId <<<"${run}")" --repo "${GITHUB_REPOSITORY}" \
+                      --json jobs --jq '.jobs[] | select(.name == "SonarQube analysis") | .conclusion' \
+                      | grep -Fx success >/dev/null
+                  fi
                   break
                 fi
                 if [[ "${status}" == "completed" ]]; then

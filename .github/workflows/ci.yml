@@ -14,6 +14,67 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  previous:
+    name: Verify matching PR checks
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'stephenlclarke/devcontainer'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      test: ${{ steps.previous.outputs.test }}
+      stock: ${{ steps.previous.outputs.stock }}
+    steps:
+      - name: Verify successful jobs against the merged tree
+        id: previous
+        uses: stephenlclarke/container-compose/.github/actions/verified-checks@d9cd078262929c86e5d518ff63eb09d54474e62f
+        with:
+          spec: |
+            {
+              "repo": "devcontainer",
+              "workflow": "ci.yml",
+              "prefix": "test-evidence-",
+              "checks": {
+                "test": {
+                  "job": "Test and coverage",
+                  "steps": [
+                    "Validate source",
+                    "Test and enforce coverage",
+                    "CLI smoke",
+                    "Upload test logs"
+                  ],
+                  "labels": [
+                    "macos-26"
+                  ]
+                },
+                "stock": {
+                  "job": "Stock Apple tests",
+                  "steps": [
+                    "Resolve stock dependencies",
+                    "Test stock-facing SDK and Apple Containerization",
+                    "Smoke test stock-profile products"
+                  ],
+                  "labels": [
+                    "macos-26"
+                  ]
+                }
+              },
+              "files": [
+                "coverage.xml",
+                "coverage.lcov"
+              ]
+            }
+      - name: Retain verified coverage for this run
+        if: steps.previous.outputs.test == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: test-evidence-${{ github.sha }}
+          path: ${{ runner.temp }}/verified-reports/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
   release-inputs:
     name: Compose release input selection
     runs-on: ubuntu-latest
@@ -30,12 +91,15 @@ jobs:
           python3 -m unittest -v \
             test_prepare_releases.PrepareReleasesTests.test_only_original_legacy_pair_can_omit_separate_provenance \
             test_prepare_releases.PrepareReleasesTests.test_signed_compose_and_published_q_runtime_layouts_are_distinct
-      - name: Verify all three results are required
+      - name: Verify all required results are required
         working-directory: Tools/ci
         run: python3 -m unittest -v test_workflow_artifacts.WorkflowArtifactTests.test_ci_requires_all_release_input_and_profile_checks
 
   test:
     name: Test and coverage
+    needs: previous
+    if: >-
+      !cancelled() && (needs.previous.result == 'success' || needs.previous.result == 'skipped') && needs.previous.outputs.test != 'true'
     runs-on: macos-26
     timeout-minutes: 90
     env:
@@ -63,10 +127,13 @@ jobs:
           SWIFT_TEST_ATTEMPTS: "1"
           SWIFT_TEST_TIMEOUT_SECONDS: "300"
         run: make coverage-check
-      - name: Build
-        run: make build
       - name: CLI smoke
+        env:
+          LLVM_PROFILE_FILE: ${{ runner.temp }}/cli-%m-%p.profraw
         run: |
+          for product in devcontainer devcontainer-engine devcontainer-compose devcontainer-docker; do
+            test -x ".build/debug/$product"
+          done
           .build/debug/devcontainer version --format json | jq -e '.version'
           .build/debug/devcontainer context --format value | grep '^unix://'
           DEVCONTAINER_COMPOSE_PROVIDER=docker \
@@ -79,17 +146,22 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: test-evidence
+          name: test-evidence-${{ github.sha }}
+          overwrite: true
           path: |
             .build/*.log
+            .build/sonar-coverage-revision
             .build/codecov-path
             coverage.lcov
             coverage.xml
           include-hidden-files: true
-          if-no-files-found: ignore
+          if-no-files-found: error
 
   stock-test:
     name: Stock Apple tests
+    needs: previous
+    if: >-
+      !cancelled() && (needs.previous.result == 'success' || needs.previous.result == 'skipped') && needs.previous.outputs.stock != 'true'
     runs-on: macos-26
     timeout-minutes: 60
     env:
@@ -127,15 +199,237 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
 
+  analyze:
+    name: SonarQube analysis
+    if: >-
+      !cancelled() && (needs.test.result == 'success' || (needs.test.result == 'skipped' && needs.previous.result == 'success' && needs.previous.outputs.test == 'true'))
+    needs: [previous, test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out tested revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download tested coverage
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: test-evidence-${{ github.sha }}
+      - name: Bind verified tree-equivalent reports to this scan
+        if: needs.previous.result == 'success' && needs.previous.outputs.test == 'true'
+        run: |
+          mkdir -p .build
+          git rev-parse HEAD > .build/sonar-coverage-revision
+      - name: Verify coverage before using credentials
+        run: |
+          test -s coverage.xml
+          test "$(cat .build/sonar-coverage-revision)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+
+      - name: Detect SonarQube credentials
+        id: sonar_credentials
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${SONAR_TOKEN}" ]]; then
+            printf 'configured=true\n' >> "${GITHUB_OUTPUT}"
+          else
+            printf 'configured=false\n' >> "${GITHUB_OUTPUT}"
+            {
+              printf '## SonarQube analysis blocked\n\n'
+              printf 'SONAR_TOKEN is unavailable. The required SonarQube '
+              printf 'analysis cannot be skipped; fork changes must be '
+              printf 'validated from a maintainer-owned branch.\n'
+            } >> "${GITHUB_STEP_SUMMARY}"
+            exit 1
+          fi
+
+      - name: Cache SonarQube packages
+        if: steps.sonar_credentials.outputs.configured == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.sonar/cache
+          key: ${{ runner.os }}-${{ runner.arch }}-sonar
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-sonar
+
+      - name: Install verified Sonar Scanner CLI
+        if: steps.sonar_credentials.outputs.configured == 'true'
+        env:
+          SONAR_SCANNER_GPG_FINGERPRINT: 679F1EE92B19609DE816FDE81DB198F93525EC1A
+          SONAR_SCANNER_VERSION: 8.1.0.6389
+        run: |
+          set -euo pipefail
+          scanner_flavor="linux-x64"
+          scanner_name="sonar-scanner-cli-${SONAR_SCANNER_VERSION}-${scanner_flavor}"
+          scanner_url="https://binaries.sonarsource.com/Distribution/sonar-scanner-cli/${scanner_name}.zip"
+          scanner_zip="${RUNNER_TEMP}/${scanner_name}.zip"
+          scanner_signature="${scanner_zip}.asc"
+          scanner_root="${RUNNER_TEMP}/sonar-scanner-cli"
+          gpg_home="${RUNNER_TEMP}/sonar-scanner-gpg"
+
+          rm -rf "${scanner_root}" "${gpg_home}"
+          mkdir -p "${scanner_root}" "${gpg_home}"
+          chmod 700 "${gpg_home}"
+
+          curl --fail --location --silent --show-error \
+            "${scanner_url}" --output "${scanner_zip}"
+          curl --fail --location --silent --show-error \
+            "${scanner_url}.asc" --output "${scanner_signature}"
+          gpg --homedir "${gpg_home}" --batch \
+            --import "${GITHUB_WORKSPACE}/.github/keys/sonarsource-public.key"
+          actual_fingerprint="$(
+            gpg --homedir "${gpg_home}" --batch --with-colons \
+              --fingerprint "${SONAR_SCANNER_GPG_FINGERPRINT}" \
+              | awk -F: '$1 == "fpr" { print $10; exit }'
+          )"
+          if [[ "${actual_fingerprint}" != "${SONAR_SCANNER_GPG_FINGERPRINT}" ]]; then
+            printf 'Unexpected Sonar Scanner signing key: %s\n' \
+              "${actual_fingerprint}" >&2
+            exit 1
+          fi
+          gpg --homedir "${gpg_home}" --batch \
+            --verify "${scanner_signature}" "${scanner_zip}"
+          unzip -q "${scanner_zip}" -d "${scanner_root}"
+
+          scanner_bin="${scanner_root}/sonar-scanner-${SONAR_SCANNER_VERSION}-${scanner_flavor}/bin"
+          test -x "${scanner_bin}/sonar-scanner"
+          printf '%s\n' "${scanner_bin}" >> "${GITHUB_PATH}"
+
+      - name: Validate SonarQube project identity
+        if: steps.sonar_credentials.outputs.configured == 'true'
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          set -euo pipefail
+          branches="$(
+            curl --fail --silent --show-error \
+              --user "${SONAR_TOKEN}:" \
+              "https://sonarcloud.io/api/project_branches/list?project=stephenlclarke_devcontainer"
+          )"
+          new_code="$(
+            curl --fail --silent --show-error \
+              --user "${SONAR_TOKEN}:" \
+              "https://sonarcloud.io/api/settings/values?component=stephenlclarke_devcontainer&keys=sonar.leak.period,sonar.leak.period.type"
+          )"
+          jq -e '
+            any(
+              .branches[];
+              .name == "main" and .isMain == true
+            )
+          ' <<< "${branches}" >/dev/null
+          jq -e '
+            (
+              [.settings[] | select(.key == "sonar.leak.period") | .value]
+              == ["previous_version"]
+            ) and (
+              [.settings[] | select(.key == "sonar.leak.period.type") | .value]
+              == ["previous_version"]
+            )
+          ' <<< "${new_code}" >/dev/null
+
+      - name: SonarQube scan
+        if: steps.sonar_credentials.outputs.configured == 'true'
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_PULL_REQUEST_KEY: ${{ github.event.pull_request.number }}
+          SONAR_PULL_REQUEST_BRANCH: ${{ github.head_ref }}
+          SONAR_PULL_REQUEST_BASE: ${{ github.base_ref }}
+          SONAR_QUALITYGATE_WAIT: "true"
+        run: make sonar-scan
+
+      - name: Require a clean SonarQube project
+        if: steps.sonar_credentials.outputs.configured == 'true'
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          set -euo pipefail
+          scope=(--data-urlencode branch=main)
+          if [[ "${GITHUB_EVENT_NAME}" == pull_request ]]; then
+            scope=(
+              --data-urlencode "pullRequest=${{ github.event.pull_request.number }}"
+              --data-urlencode inNewCodePeriod=true
+            )
+          fi
+          issues="$(
+            curl --fail --silent --show-error \
+              --user "${SONAR_TOKEN}:" \
+              --get \
+              --data-urlencode componentKeys=stephenlclarke_devcontainer \
+              --data-urlencode resolved=false \
+              "${scope[@]}" \
+              --data-urlencode ps=100 \
+              https://sonarcloud.io/api/issues/search
+          )"
+          hotspots="$(
+            curl --fail --silent --show-error \
+              --user "${SONAR_TOKEN}:" \
+              --get \
+              --data-urlencode projectKey=stephenlclarke_devcontainer \
+              --data-urlencode status=TO_REVIEW \
+              "${scope[@]}" \
+              --data-urlencode ps=100 \
+              https://sonarcloud.io/api/hotspots/search
+          )"
+          if [[ "${GITHUB_EVENT_NAME}" != pull_request ]]; then
+            measures="$(
+              curl --fail --silent --show-error \
+                --user "${SONAR_TOKEN}:" \
+                --get \
+                --data-urlencode component=stephenlclarke_devcontainer \
+                --data-urlencode metricKeys=coverage,duplicated_lines_density,reliability_rating,security_rating,sqale_rating,bugs,vulnerabilities,code_smells \
+                --data-urlencode branch=main \
+                https://sonarcloud.io/api/measures/component
+            )"
+          fi
+          if ! jq -e '.total == 0' <<<"${issues}" >/dev/null; then
+            jq -r '
+              .issues[] |
+              "\(.severity) \(.rule) \(.component):\(.line // 0) \(.message)"
+            ' <<<"${issues}" >&2
+            exit 1
+          fi
+          if ! jq -e '.paging.total == 0' <<<"${hotspots}" >/dev/null; then
+            jq -r '
+              .hotspots[] |
+              "\(.vulnerabilityProbability) \(.component):\(.line // 0) \(.message)"
+            ' <<<"${hotspots}" >&2
+            exit 1
+          fi
+          if [[ "${GITHUB_EVENT_NAME}" != pull_request ]]; then
+            jq -e '
+              def metric($name):
+                [.component.measures[] | select(.metric == $name) | .value | tonumber][0];
+              metric("coverage") >= 90
+                and metric("duplicated_lines_density") <= 3
+                and metric("reliability_rating") == 1
+                and metric("security_rating") == 1
+                and metric("sqale_rating") == 1
+                and metric("bugs") == 0
+                and metric("vulnerabilities") == 0
+                and metric("code_smells") == 0
+            ' <<<"${measures}" >/dev/null
+          fi
+
   validate:
     name: Validate
     if: always()
-    needs: [test, stock-test, release-inputs]
+    needs: [previous, test, stock-test, release-inputs, analyze]
     runs-on: ubuntu-latest
     steps:
       - name: Require successful validation
         env:
           STOCK_RESULT: ${{ needs.stock-test.result }}
+          STOCK_VERIFIED: ${{ needs.previous.result == 'success' && needs.previous.outputs.stock == 'true' }}
+          SONAR_RESULT: ${{ needs.analyze.result }}
           TEST_RESULT: ${{ needs.test.result }}
+          TEST_VERIFIED: ${{ needs.previous.result == 'success' && needs.previous.outputs.test == 'true' }}
           INPUT_RESULT: ${{ needs.release-inputs.result }}
-        run: test "$TEST_RESULT" = success && test "$STOCK_RESULT" = success && test "$INPUT_RESULT" = success
+        run: |
+          set -eu
+          test "$TEST_RESULT" = success || { test "$TEST_RESULT" = skipped && test "${TEST_VERIFIED:-}" = true; } || exit 1
+          test "$STOCK_RESULT" = success || { test "$STOCK_RESULT" = skipped && test "${STOCK_VERIFIED:-}" = true; } || exit 1
+          test "$INPUT_RESULT" = success
+          test "$SONAR_RESULT" = success

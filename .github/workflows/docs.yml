@@ -1,7 +1,6 @@
 name: Documentation
 
 on:
-  pull_request:
   push:
     branches: [main]
   workflow_dispatch:
@@ -29,11 +28,11 @@ jobs:
       # upload-pages-artifact requires GNU tar, which is unavailable on the
       # macOS runner needed to build this Swift package.
       - name: Archive DocC site
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'stephenlclarke/devcontainer'
+        if: github.ref == 'refs/heads/main' && github.repository == 'stephenlclarke/devcontainer'
         run: tar -czf api-docs.tgz -C _site .
 
       - name: Save DocC site
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'stephenlclarke/devcontainer'
+        if: github.ref == 'refs/heads/main' && github.repository == 'stephenlclarke/devcontainer'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: api-docs
@@ -43,7 +42,7 @@ jobs:
   upload-pages-artifact:
     name: Upload GitHub Pages artifact
     needs: build
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'stephenlclarke/devcontainer'
+    if: github.ref == 'refs/heads/main' && github.repository == 'stephenlclarke/devcontainer'
     runs-on: ubuntu-latest
     permissions:
       pages: write
@@ -70,7 +69,7 @@ jobs:
   deploy:
     name: Deploy GitHub Pages
     needs: upload-pages-artifact
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && github.repository == 'stephenlclarke/devcontainer'
+    if: github.ref == 'refs/heads/main' && github.repository == 'stephenlclarke/devcontainer'
     runs-on: ubuntu-latest
     environment:
       name: github-pages

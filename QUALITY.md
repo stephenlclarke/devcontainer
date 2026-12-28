@@ -191,8 +191,11 @@ the bounded command, and use one 3,600-second test-execution attempt.
 Coverage assigns a private temporary, collision-free profile spool to
 instrumented build tools and subprocesses instead of permitting a relative
 `default.profraw` fallback, and removes it after the test command.
-ASan and TSan both run on protected main, schedules, explicit dispatches, and
-the exact stable candidate.
+PR checks run ASan and TSan independently. On protected main, CI checks
+the tested merge tree and both parents before carrying forward successful
+coverage, stock and sanitizer results. Each missing result runs again.
+Manual dispatch requests new results. The exact stable candidate retains
+its release checks. SonarQube scans each commit with its own identity.
 
 Every Swift test target uses SwiftPM's `--quiet` mode. Failures and the final
 suite summary remain in the retained log, while per-test success chatter is
@@ -226,7 +229,9 @@ be dismissed as “used in tests” when the path is reachable from production.
 
 ### SonarCloud
 
-The implemented `sonar.yml` submits sources, tests, and generic coverage XML to
+CI exports coverage once and tests the same instrumented CLI binaries.
+The SonarQube job downloads the report from that run, checks the recorded
+commit against the checkout and submits sources, tests and coverage XML to
 SonarCloud after the repository-owned 90% gate passes. The quality gate for new
 code requires:
 
@@ -302,12 +307,12 @@ live validation:
 | Workflow | Environment | Responsibility |
 | --- | --- | --- |
 | `ci.yml` | Hosted `macos-26` | Format/lint, unit/contract/integration tests, both 90% coverage gates, build, and CLI smoke |
-| `quality.yml` | Hosted `macos-26` | ASan and TSan on pushes, PRs, schedules, and explicit dispatch |
+| `quality.yml` | Hosted `macos-26` | ASan and TSan on PRs, main when required, and explicit dispatch |
 | `codeql.yml` | Hosted `macos-26` | Manual-build Swift CodeQL for protected `main`, schedules, dispatches, and ready pull requests |
 | `dependency-review.yml` | Hosted Ubuntu | Vulnerability, scope, license, and dependency Scorecard review |
 | `scorecard.yml` | Hosted Ubuntu plus code scanning | Repository OpenSSF analysis and SARIF publication |
-| `sonar.yml` | Hosted `macos-26` | Coverage export and fail-closed SonarQube Cloud quality-gate analysis |
-| `docs.yml` | Hosted `macos-26` plus GitHub Pages | DocC build, verification, and publication |
+| `ci.yml` analysis job | Hosted Ubuntu | Verify CI coverage and enforce the SonarQube Cloud quality gate |
+| `docs.yml` | Hosted `macos-26` plus GitHub Pages | Build and publish DocC once on main, with manual recovery |
 | `parity.yml` | Serialized profiles on an isolated physical Apple-silicon runner | CLI and pinned VS Code parity for Docker, stock Apple, and the separate `container-compose` provider |
 | `stable-release-gate.yml` | Hosted verifier plus live evidence | Candidate-bound required-check and evidence verification |
 | `prebuilt-binaries.yml` | Hosted and trusted release runners | Immutable archives, checksums, SBOM, signing, notarization, and publication |
